@@ -47,6 +47,7 @@
         <p id="hero-sub" class="lede">TCBA 7 Project membaca laporan keuangan, harga saham, kurs, suku bunga, inflasi, dan berita
           untuk memperkirakan apakah <abbr data-term="roe">ROE</abbr> tiga operator telekomunikasi terbesar Indonesia akan naik,
           stabil, atau turun.</p>
+        <p class="note asof" id="hero-asof"></p>
       </div>
       <div class="horizon">
         <span class="horizon-label" id="hz-label">Perkiraan untuk</span>
@@ -92,6 +93,18 @@
         <th>Emiten</th><th>Dari laporan</th><th>Untuk</th><th>Perkiraan</th><th>Keyakinan</th>
         <th class="num">Naik</th><th class="num">Stabil</th><th class="num">Turun</th><th class="num">Rasio sekarang</th>
       </tr></thead><tbody></tbody></table></div>
+    </article>
+
+    <article class="panel">
+      <header class="panel-head"><h2>Perkiraan dari hari ke hari</h2><span class="hint" id="daily-info"></span></header>
+      <div class="chart"><canvas id="ch-daily" aria-label="Skor arah tiap emiten dari hari ke hari"></canvas></div>
+      <p class="note">Skor arah = peluang naik − peluang turun. Di atas 0 condong naik, di bawah 0 condong turun. Setiap hari bursa
+        pukul 17:30 WIB sistem menghitung ulang perkiraan dari harga saham, IHSG, kurs, BI-Rate, inflasi, dan berita 90 hari terakhir.
+        <span id="daily-backfill"></span></p>
+      <div class="table-wrap"><table id="tbl-daily"><thead><tr>
+        <th>Emiten</th><th>Untuk</th><th>Hari ini</th><th class="num">Skor hari ini</th><th class="num">7 hari lalu</th><th class="num">Berubah</th>
+        <th class="num">Return 90 hari</th><th class="num">Sentimen 90 hari</th><th class="num">Kurs 90 hari</th>
+      </tr></thead><tbody><tr><td colspan="9" class="muted">Memuat…</td></tr></tbody></table></div>
     </article>
 
     <article class="panel live">

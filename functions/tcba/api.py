@@ -186,8 +186,28 @@ def predict_live(lake: Lake, q: dict | None = None):
     return _pl(lake, q)
 
 
+def prediksi_harian(lake: Lake, q: dict | None = None):
+    """Perkiraan kuartal depan dari hari ke hari untuk model yang sedang aktif (diisi pipeline harian)."""
+    from .live import HISTORY
+    q = q or {}
+    df = lake.read_parquet_or_empty(G, HISTORY)
+    if df.empty:
+        return _not_ready("Riwayat prediksi harian")
+    meta = lake.read_json(G, f"{ML}/metrics.json") if lake.exists(G, f"{ML}/metrics.json") else {}
+    if meta.get("run_id") and str(meta["run_id"]) in set(df["run_id"].astype(str)) and q.get("semua") != "1":
+        df = df[df["run_id"].astype(str) == str(meta["run_id"])]      # hanya model yang sedang aktif
+    days = int(q.get("days", 120))
+    df["date"] = pd.to_datetime(df["date"])
+    df = df[df["date"] >= df["date"].max() - pd.Timedelta(days=days)]
+    if q.get("ticker"):
+        df = df[df["ticker"] == q["ticker"].upper()]
+    df["date"] = df["date"].dt.date.astype(str)
+    return 200, {"count": len(df), "model": meta.get("best_model"), "run_id": meta.get("run_id"),
+                 "items": records(df.sort_values(["date", "ticker"]))}
+
+
 ROUTES = {
     "health": health, "predictions": predictions, "backtest": backtest, "retrain_log": retrain_log,
     "metrics": metrics, "ratios": ratios, "prices": prices, "predict_live": predict_live,
-    "evaluation": evaluation, "analysis": analysis,
+    "evaluation": evaluation, "analysis": analysis, "prediksi_harian": prediksi_harian,
 }

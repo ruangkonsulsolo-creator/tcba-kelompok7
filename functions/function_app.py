@@ -8,6 +8,7 @@ Endpoint (prefix /api):
     GET  predict_live   inferensi real-time dari data terbaru (+ simulasi what-if lewat query)
     GET  evaluation     prediksi yang pernah dibuat vs nilai aktual yang sudah terbit
     GET  analysis       uji korelasi & regresi pengaruh pasar/makro/sentimen terhadap rasio profitabilitas
+    GET  prediksi_harian     perkiraan kuartal depan dari hari ke hari (dicatat pipeline harian)
   Parameter ?horizon=4 pada predictions/backtest/metrics/predict_live/evaluation = prediksi tahun depan.
   API prediksi on-demand (butuh function key):
     POST predict
@@ -139,6 +140,10 @@ def evaluation(req): return _api("evaluation", req)
 
 @app.route(route="analysis", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
 def analysis(req): return _api("analysis", req)
+
+
+@app.route(route="prediksi_harian", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def prediksi_harian(req): return _api("prediksi_harian", req)
 
 
 @app.route(route="predict", methods=["POST"])

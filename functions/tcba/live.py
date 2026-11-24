@@ -95,13 +95,15 @@ def _ret(px: pd.DataFrame, end: pd.Timestamp, days: int = WINDOW_DAYS) -> float:
     return float((s_end.iloc[-1] / s_start.iloc[-1] - 1) * 100)
 
 
-def market_window(prices: pd.DataFrame, ticker: str) -> dict:
+def market_window(prices: pd.DataFrame, ticker: str, as_of: pd.Timestamp | None = None) -> dict:
     out = {k: np.nan for k in MARKET_FEATURES}
     out["prices_as_of"] = None
     if prices.empty:
         return out
     p = prices.copy()
     p["date"] = pd.to_datetime(p["date"])
+    if as_of is not None:
+        p = p[p["date"] <= as_of]
     me = p[p["ticker"] == ticker].sort_values("date")
     if me.empty:
         return out
@@ -121,9 +123,11 @@ def market_window(prices: pd.DataFrame, ticker: str) -> dict:
     return out
 
 
-def macro_window(fx: pd.DataFrame, bi: pd.DataFrame, infl: pd.DataFrame) -> dict:
+def macro_window(fx: pd.DataFrame, bi: pd.DataFrame, infl: pd.DataFrame, as_of: pd.Timestamp | None = None) -> dict:
     out = {k: np.nan for k in MACRO_FEATURES}
     out["fx_as_of"] = None
+    if as_of is not None:
+        fx, bi, infl = (d[pd.to_datetime(d["date"]) <= as_of] if len(d) else d for d in (fx, bi, infl))
     if len(fx):
         f = fx.assign(date=pd.to_datetime(fx["date"])).sort_values("date")
         end = f["date"].max()
@@ -133,7 +137,7 @@ def macro_window(fx: pd.DataFrame, bi: pd.DataFrame, infl: pd.DataFrame) -> dict
         out["usd_idr_avg"] = float(cur)
         out["usd_idr_chg"] = float((cur / prv - 1) * 100) if prv and not np.isnan(prv) else np.nan
         out["fx_as_of"] = str(end.date())
-    now = _utcnow().normalize()
+    now = (as_of if as_of is not None else _utcnow()).normalize()
     if len(bi):
         b = bi.assign(date=pd.to_datetime(bi["date"])).sort_values("date")
         out["bi_rate"] = float(b["bi_rate"].iloc[-1])
@@ -146,7 +150,7 @@ def macro_window(fx: pd.DataFrame, bi: pd.DataFrame, infl: pd.DataFrame) -> dict
     return out
 
 
-def news_window(news: pd.DataFrame, ticker: str) -> dict:
+def news_window(news: pd.DataFrame, ticker: str, as_of: pd.Timestamp | None = None) -> dict:
     out = {"sent_mean": 0.0, "sent_n": 0.0, "sent_neg_share": 0.0, "has_news": 0, "news_as_of": None}
     if news.empty or "method" not in news:
         return out
@@ -154,8 +158,12 @@ def news_window(news: pd.DataFrame, ticker: str) -> dict:
     if n.empty:
         return out
     n["published_utc"] = pd.to_datetime(n["published_utc"], utc=True, errors="coerce").dt.tz_localize(None)
+    ref = _utcnow() if as_of is None else as_of + pd.Timedelta(days=1)
+    n = n[n["published_utc"] < ref]
+    if n.empty:
+        return out
     end = n["published_utc"].max()
-    w = n[n["published_utc"] > _utcnow() - pd.Timedelta(days=WINDOW_DAYS)]   # berita 90 hari terakhir dari SEKARANG
+    w = n[n["published_utc"] > ref - pd.Timedelta(days=WINDOW_DAYS)]   # berita 90 hari terakhir dari SEKARANG
     if w.empty:
         return out
     out.update(sent_mean=float(w["score"].mean()), sent_n=float(len(w)),
@@ -171,7 +179,7 @@ def _num(v):
     return round(float(v), 4)
 
 
-def predict_live(lake: Lake, q: dict | None = None):
+def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None = None):
     t0 = time.perf_counter()
     q = q or {}
     from .api import horizon_of
@@ -197,7 +205,7 @@ def predict_live(lake: Lake, q: dict | None = None):
     prices = _cached(lake, S, "market/prices_daily.parquet")
     macro = macro_window(_cached(lake, S, "macro/fx_usdidr_daily.parquet"),
                          _cached(lake, S, "manual_clean/bi_rate.parquet"),
-                         _cached(lake, S, "manual_clean/inflation.parquet"))
+                         _cached(lake, S, "manual_clean/inflation.parquet"), as_of)
     news = _cached(lake, S, "news/news_scored.parquet")
 
     latest = feats.sort_values("quarter").groupby("ticker").tail(1)
@@ -209,7 +217,7 @@ def predict_live(lake: Lake, q: dict | None = None):
     items = []
     for _, base in latest.sort_values("ticker").iterrows():
         tic = base["ticker"]
-        mk, nw = market_window(prices, tic), news_window(news, tic)
+        mk, nw = market_window(prices, tic, as_of), news_window(news, tic, as_of)
         row = {c: base.get(c) for c in cols}
         live = {**{k: mk[k] for k in MARKET_FEATURES}, **{k: macro[k] for k in MACRO_FEATURES},
                 **{k: nw[k] for k in NEWS_FEATURES}}
@@ -250,3 +258,57 @@ def predict_live(lake: Lake, q: dict | None = None):
         "note": ("Rasio fundamental dari laporan keuangan terakhir; fitur pasar, kurs, makro, dan sentimen "
                  f"dihitung saat ini dari {WINDOW_DAYS} hari data terakhir."),
     }
+
+
+# ----------------------------------------------------------------------------- riwayat prediksi harian
+HISTORY = "ml/history/prediksi_harian.parquet"
+BACKFILL_DAYS = 30
+
+
+def _snap_rows(res: dict, date: str, source: str) -> list[dict]:
+    rows = []
+    for x in res.get("items", []):
+        lf = x.get("live_features") or {}
+        rows.append({"date": date, "ticker": x["ticker"], "prediction": x["prediction"],
+                     "proba_naik": x["proba_naik"], "proba_stabil": x["proba_stabil"], "proba_turun": x["proba_turun"],
+                     "fundamental_quarter": x["fundamental_quarter"], "predicted_quarter": x["predicted_quarter"],
+                     "ret_q": lf.get("ret_q"), "vol_q": lf.get("vol_q"), "usd_idr_chg": lf.get("usd_idr_chg"),
+                     "bi_rate": lf.get("bi_rate"), "inflation_yoy": lf.get("inflation_yoy"),
+                     "sent_mean": lf.get("sent_mean"), "sent_neg_share": lf.get("sent_neg_share"),
+                     "prices_as_of": (x.get("data_as_of") or {}).get("prices"),
+                     "model": res.get("model"), "run_id": res.get("run_id"), "sumber": source,
+                     "recorded_at": _utcnow().isoformat() + "Z"})
+    return rows
+
+
+def snapshot_daily(lake: Lake) -> dict:
+    """Simpan perkiraan kuartal depan HARI INI (dipanggil setelah build_gold di pipeline harian).
+    Riwayat dimulai ulang setiap kali model berganti (run_id baru): 30 hari ke belakang dihitung memakai data
+    pasar/kurs/berita pada tiap tanggal itu dan laporan keuangan terakhir (ditandai sumber='hitung_mundur')."""
+    bundle = load_model(lake, 1)
+    if bundle is None:
+        return {"status": "skipped", "reason": "model belum ada (jalankan retrain)"}
+    _DATA.clear()                                   # pastikan memakai Silver yang baru dibangun
+    hist = lake.read_parquet_or_empty(G, HISTORY)
+    run_id = str(bundle.get("run_id"))
+    rows = []
+    prices = _cached(lake, S, "market/prices_daily.parquet")
+    if len(prices) and (hist.empty or run_id not in set(hist["run_id"].astype(str))):
+        days = pd.to_datetime(prices["date"]).drop_duplicates().sort_values()
+        days = days[days > days.max() - pd.Timedelta(days=BACKFILL_DAYS)].iloc[:-1]
+        for d in days:
+            st, res = predict_live(lake, {}, as_of=d)
+            if st == 200:
+                rows += _snap_rows(res, str(d.date()), "hitung_mundur")
+    status, res = predict_live(lake, {})
+    if status != 200:
+        return {"status": "failed", "reason": res.get("error")}
+    today = str(pd.Timestamp.now(tz="Asia/Jakarta").date())
+    rows += _snap_rows(res, today, "harian")
+    new = pd.DataFrame(rows)
+    out = pd.concat([hist, new], ignore_index=True) if len(hist) else new
+    out = out.drop_duplicates(["date", "ticker", "run_id"], keep="last").sort_values(["date", "ticker"]).reset_index(drop=True)
+    lake.write_parquet(G, HISTORY, out)
+    return {"status": "ok", "rows_added": len(new), "rows_total": len(out), "date": today,
+            "fitur_harian_dipakai": res.get("fitur_live_dipakai"),
+            "prediksi": {x["ticker"]: x["prediction"] for x in res["items"]}}

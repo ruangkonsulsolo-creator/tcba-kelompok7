@@ -28,8 +28,10 @@ azure-team:   ; bash infra/07_team_access.sh
 deploy-func:  ; bash infra/deploy_functions.sh
 cost:         ; bash infra/90_cost_guard.sh
 pause:        ; bash infra/91_pause_all.sh
+gold-now:     ; bash infra/92_build_gold_now.sh   ## Silver -> Gold + catat perkiraan hari ini sekarang
+retrain-now:  ; bash infra/93_retrain_now.sh     ## retrain Azure ML lewat Function (tanpa job_train.yml)
 
 retrain:          ## retrain manual di Azure ML
 	. config/project.env; . config/.state.env; az ml job create -f aml/job_train.yml -g $$RG -w mlw-$$PREFIX-$$SUFFIX --set inputs.trigger=manual
 
-.PHONY: setup local serve test clean-local azure-check azure-core azure-kv azure-func azure-adf azure-aml azure-web azure-team deploy-func cost pause retrain
+.PHONY: setup local serve test clean-local azure-check azure-core azure-kv azure-func azure-adf azure-aml azure-web azure-team deploy-func cost pause gold-now retrain-now retrain

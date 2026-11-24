@@ -82,6 +82,12 @@ INTI = ["base_gap", "ni_base_gap", "roe_q", "roe_q_drop", "roe_ttm_chg1"]
 INTI_EVENT = INTI + ["evt_merger", "evt_akuntansi"]
 # Fitur "proyeksi": proyeksi mekanis ROE TTM kuartal depan (point-in-time) + tren fundamental.
 PROYEKSI = ["roe_proj_delta", "roe_ttm_chg1", "roe_ttm_chg4", "npm_ttm_chg1", "rev_growth_yoy"]
+# Fitur yang bisa dihitung ULANG setiap hari dari data 90 hari terakhir (lihat functions/tcba/live.py).
+LIVE = {"ret_q", "vol_q", "volume_chg", "excess_ret_q", "ret_jkse", "usd_idr_avg", "usd_idr_chg", "bi_rate",
+        "bi_rate_chg", "inflation_yoy", "sent_mean", "sent_n", "sent_neg_share", "has_news"}
+# Sinyal harian untuk set fitur gabungan. sent_n/has_news tidak dipakai: jumlah berita RSS harian tidak setara
+# dengan arsip GDELT kuartalan yang dipakai saat melatih.
+PASAR = ["ret_q", "vol_q", "excess_ret_q", "usd_idr_chg", "bi_rate_chg", "inflation_yoy", "sent_mean", "sent_neg_share"]
 
 
 def make_candidates(all_features: list[str], thr: float, horizon: int = 1, target: str = "roe_ttm") -> dict:
@@ -110,6 +116,29 @@ def make_candidates(all_features: list[str], thr: float, horizon: int = 1, targe
         feats = [f for f in PROYEKSI if f in all_features]
         out["logistic_regression|proyeksi"] = ("clf", feats, Pipeline([("pre", _pre(feats, True)), ("clf", LogisticRegression(
             C=1.0, max_iter=3000, class_weight="balanced"))]))
+    return out
+
+
+def make_dynamic_candidates(all_features: list[str], thr: float, horizon: int = 1, target: str = "roe_ttm") -> dict:
+    """Kandidat MODEL DINAMIS: hanya model yang memakai >= 1 fitur harian (pasar, makro, berita), sehingga
+    perkiraannya ikut bergerak setiap kali data harian berubah. Berisi kandidat lama yang memenuhi syarat itu,
+    plus gabungan 'fundamental + sinyal pasar'. Seleksinya tetap walk-forward, tanpa melihat data uji."""
+    out = {k: v for k, v in make_candidates(all_features, thr, horizon, target).items() if LIVE & set(v[1])}
+    pasar = [f for f in PASAR if f in all_features]
+    if not pasar:
+        return out
+    combos = {"pasar": [f for f in ("roe_ttm", "roe_ttm_chg1") if f in all_features] + pasar}
+    if horizon == 1 and all(f in all_features for f in INTI):
+        combos["inti_pasar"] = INTI + pasar
+    if horizon == 1 and target == "roe_ttm" and "roe_proj_delta" in all_features:
+        combos["proyeksi_pasar"] = [f for f in PROYEKSI if f in all_features] + pasar
+    for sname, feats in combos.items():
+        out[f"logistic_regression|{sname}"] = ("clf", feats, Pipeline([("pre", _pre(feats, True)), ("clf", LogisticRegression(
+            C=0.3, max_iter=3000, class_weight="balanced"))]))
+        out[f"ridge_regresi_arah|{sname}"] = ("reg", feats, RegDirection(
+            Pipeline([("pre", _pre(feats, True)), ("reg", Ridge(alpha=5.0))]), thr=thr))
+        out[f"hist_gradient_boosting|{sname}"] = ("clf", feats, Pipeline([("pre", _pre(feats, False)), ("clf", HistGradientBoostingClassifier(
+            max_depth=2, learning_rate=0.05, max_iter=120, l2_regularization=2.0, class_weight="balanced", random_state=42))]))
     return out
 
 
@@ -179,8 +208,10 @@ HORIZONS = {1: {"label": "label", "pred_q": "predicted_quarter", "next": "target
 
 
 def run_horizon(df: pd.DataFrame, meta: dict, features: list[str], target: str, horizon: int,
-                test_quarters: int, run_id: str, now: dt.datetime, trigger: str) -> dict | None:
-    """Pilih model terbaik lewat walk-forward (validasi) -> uji jujur pada kuartal terakhir -> refit -> prediksi."""
+                test_quarters: int, run_id: str, now: dt.datetime, trigger: str, pool: str = "dinamis") -> dict | None:
+    """Pilih model terbaik lewat walk-forward (validasi) -> uji jujur pada kuartal terakhir -> refit -> prediksi.
+    pool='dinamis' (bawaan): hanya model yang memakai data harian, supaya perkiraan ikut bergerak tiap hari.
+    pool='semua': semua kandidat (termasuk proyeksi mekanis yang hanya memakai laporan keuangan)."""
     h = HORIZONS[horizon]
     if h["label"] not in df:
         return None
@@ -203,7 +234,7 @@ def run_horizon(df: pd.DataFrame, meta: dict, features: list[str], target: str, 
     val_q, test_q = wf_q[:-n_test], wf_q[-n_test:]
 
     # ---- 1) seleksi kandidat pada kuartal validasi (walk-forward)
-    cands = make_candidates(features, thr, horizon, target)
+    cands = (make_dynamic_candidates if pool == "dinamis" else make_candidates)(features, thr, horizon, target)
     val_scores, val_preds = {}, {}
     for name, (kind, feats, est) in cands.items():
         wf = walk_forward(lab, kind, feats, est, val_q, horizon, quarters)
@@ -211,11 +242,14 @@ def run_horizon(df: pd.DataFrame, meta: dict, features: list[str], target: str, 
         val_scores[name] = macro_f1(wf["label"], wf["predicted"]) if len(wf) else 0.0
     best_name = max(val_scores, key=lambda k: (round(val_scores[k], 3), -len(cands[k][1])))   # seri -> fitur lebih sedikit
     kind, feats, est = cands[best_name]
-    old_name = "random_forest|lengkap"                                   # padanan model versi sebelumnya
+    old_name = "random_forest|lengkap"                                   # padanan model versi pertama
+    v3 = (("reg", ["roe_proj_delta"], ProjectionRule(thr=thr))            # model v3: proyeksi mekanis (laporan keuangan saja)
+          if horizon == 1 and target == "roe_ttm" and "roe_proj_delta" in features else None)
 
     # ---- 2) uji jujur pada kuartal terakhir (walk-forward) untuk model terpilih + pembanding
     test = walk_forward(lab, kind, feats, est, test_q, horizon, quarters)
     old = walk_forward(lab, *cands[old_name], test_q, horizon, quarters) if old_name in cands else pd.DataFrame()
+    v3wf = walk_forward(lab, *v3, test_q, horizon, quarters) if v3 and best_name != "proyeksi_mekanis|roe_proj_delta" else pd.DataFrame()
     allwf = pd.concat([val_preds[best_name], test], ignore_index=True)
     y, yp = test["label"], test["predicted"]
     p_, r_, f_, s_ = precision_recall_fscore_support(y, yp, labels=LABELS, zero_division=0)
@@ -232,7 +266,10 @@ def run_horizon(df: pd.DataFrame, meta: dict, features: list[str], target: str, 
     baselines = {"majority": {"accuracy": float(accuracy_score(y, maj)), "macro_f1": macro_f1(y, maj)},
                  "persistence": {"accuracy": float(accuracy_score(y, pers)), "macro_f1": macro_f1(y, pers)},
                  "model_lama": ({"accuracy": float(accuracy_score(old["label"], old["predicted"])),
-                                 "macro_f1": macro_f1(old["label"], old["predicted"])} if len(old) else None)}
+                                 "macro_f1": macro_f1(old["label"], old["predicted"])} if len(old) else None),
+                 "model_v3": ({"accuracy": float(accuracy_score(v3wf["label"], v3wf["predicted"])),
+                               "macro_f1": macro_f1(v3wf["label"], v3wf["predicted"]),
+                               "nama": "proyeksi_mekanis (laporan keuangan saja)"} if len(v3wf) else None)}
     walk = {"n_prediksi": int(len(allwf)), "kuartal": [str(wf_q[0]), str(wf_q[-1])],
             "accuracy": float(accuracy_score(allwf["label"], allwf["predicted"])) if len(allwf) else None,
             "macro_f1": macro_f1(allwf["label"], allwf["predicted"]) if len(allwf) else None}
@@ -264,11 +301,12 @@ def run_horizon(df: pd.DataFrame, meta: dict, features: list[str], target: str, 
     pred["generated_at"], pred["horizon"] = now.isoformat(), horizon
 
     model_version = mlflow_log({"best_model": best_name, "target": target, "trigger": trigger, "horizon": horizon,
-                                "n_labeled": len(lab), "n_test": len(test)},
+                                "n_labeled": len(lab), "n_test": len(test), "pool": pool},
                                {"val_macro_f1": val_scores[best_name], "test_accuracy": test_metrics["accuracy"],
                                 "test_macro_f1": test_metrics["macro_f1"]}, final,
                                f"retrain-{trigger}" + ("" if horizon == 1 else f"-h{horizon}"))
     metrics = {"run_id": run_id, "trained_at": now.isoformat(), "trigger": trigger, "best_model": best_name,
+               "pool": pool, "fitur_harian": [f for f in feats if f in LIVE],
                "jenis_model": "regresi→arah" if kind == "reg" else "klasifikasi", "n_fitur": len(feats),
                "fitur": feats, "horizon": horizon, "horizon_name": h["name"],
                "model_version": model_version, "target_ratio": target, "stable_threshold_pp": thr,
@@ -297,6 +335,8 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--trigger", default="manual")
     ap.add_argument("--test-quarters", type=int, default=12)
+    ap.add_argument("--pool", choices=["dinamis", "semua"], default=os.getenv("TCBA_MODEL_POOL", "dinamis"),
+                    help="dinamis = hanya model yang memakai data harian (bawaan); semua = termasuk proyeksi mekanis")
     a = ap.parse_args()
 
     df, meta = load_features(a.features)
@@ -309,8 +349,8 @@ def main() -> None:
 
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     run_id = os.getenv("AZUREML_RUN_ID") or f"local-{now.strftime('%Y%m%dT%H%M%SZ')}"
-    r1 = run_horizon(df, meta, features, target, 1, a.test_quarters, run_id, now, a.trigger)
-    r4 = run_horizon(df, meta, features, target, 4, a.test_quarters, run_id, now, a.trigger)
+    r1 = run_horizon(df, meta, features, target, 1, a.test_quarters, run_id, now, a.trigger, a.pool)
+    r4 = run_horizon(df, meta, features, target, 4, a.test_quarters, run_id, now, a.trigger, a.pool)
 
     # ---- tulis output (horizon 1 di latest/ agar kompatibel; horizon 4 di latest/h4/)
     latest = os.path.join(a.out, "latest")
@@ -331,7 +371,8 @@ def main() -> None:
                          "test_macro_f1": m1["test"]["macro_f1"],
                          "baseline_persistence_f1": m1["baselines"]["persistence"]["macro_f1"],
                          "h4_best_model": r4["metrics"]["best_model"] if r4 else None,
-                         "h4_test_macro_f1": r4["metrics"]["test"]["macro_f1"] if r4 else None}])
+                         "h4_test_macro_f1": r4["metrics"]["test"]["macro_f1"] if r4 else None,
+                         "pool": a.pool}])
     log = pd.concat([read_table(log_path), row], ignore_index=True) if os.path.exists(log_path) else row
     write_table(log, log_path)
     hist_path = os.path.join(a.out, "history", "predictions_history.parquet")

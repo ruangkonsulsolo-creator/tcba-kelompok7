@@ -81,6 +81,21 @@ function sentence(r, ratio) {
   return `${ratio} ${co.short} diperkirakan <span class="dir ${r.prediction}">${verb}</span> di ${r.predicted_quarter}.`;
 }
 
+// Perkiraan TERKINI: dihitung ulang dari data pasar, makro, dan berita 90 hari terakhir (predict_live).
+// Jika gagal, pakai prediksi hasil retrain terakhir (predictions).
+async function current() {
+  try {
+    const d = await get("predict_live" + HQ());
+    return { live: true, asOf: (d.items.find(x => x.data_as_of && x.data_as_of.prices) || {}).data_as_of, model: d.model,
+      trained_at: d.trained_at, nLive: (d.fitur_live_dipakai || []).length, nFeat: (d.fitur_model || []).length,
+      items: d.items.map(x => ({ ...x, base_quarter: x.fundamental_quarter })) };
+  } catch (e) {
+    const p = await get("predictions" + HQ());
+    return { live: false, model: p.model, trained_at: p.trained_at, nFeat: p.n_fitur, items: p.items };
+  }
+}
+const tgl = s => (s ? new Date(s + "T00:00:00").toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }) : "–");
+
 // ---------------------------------------------------------------- Chart.js dasar
 if (window.Chart) {
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
@@ -126,7 +141,7 @@ async function loadStatus() {
 async function renderRingkasan() {
   const ratioName = "ROE";
   let p, ratios;
-  try { [p, ratios] = await Promise.all([get("predictions" + HQ()), get("ratios")]); }
+  try { [p, ratios] = await Promise.all([current(), get("ratios")]); }
   catch (e) { document.getElementById("hero-title").textContent = "Prediksi belum tersedia"; document.getElementById("companies").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const items = TICKS.map(t => p.items.find(r => r.ticker === t)).filter(Boolean);
   const hz = state.h === "4" ? "Tahun depan" : "Kuartal depan";
@@ -135,6 +150,9 @@ async function renderRingkasan() {
   const parts = [["naik", "naik"], ["stabil", "stabil"], ["turun", "turun"]].filter(([k]) => cnt[k]).map(([k, w]) => `${cnt[k]} ${w}`);
   if (cnt.unclear) parts.push(`${cnt.unclear} belum jelas`);
   document.getElementById("hero-title").textContent = `${hz}: ROE operator telko diperkirakan ${parts.join(", ")}`;
+  document.getElementById("hero-asof").innerHTML = p.live
+    ? `Perkiraan hari ini, dihitung dari harga, kurs, dan berita sampai <b>${tgl((p.asOf || {}).prices)}</b>. Diperbarui setiap hari bursa.`
+    : "Perkiraan dari pelatihan ulang terakhir.";
 
   const byT = t => ratios.items.filter(r => r.ticker === t);
   document.getElementById("companies").innerHTML = items.map(r => {
@@ -190,10 +208,10 @@ function renderHist(ratios) {
 let liveTimer = null, lastLive = {};
 async function renderPrediksi() {
   try {
-    const p = await get("predictions" + HQ());
+    const p = await current();
     const items = TICKS.map(t => p.items.find(r => r.ticker === t)).filter(Boolean);
-    document.getElementById("model-info").innerHTML = `model ${esc((p.model || "").replace("|", " · "))}${p.n_fitur ? `, ${p.n_fitur} faktor` : ""},
-      dilatih ${String(p.trained_at || "").slice(0, 10)}`;
+    document.getElementById("model-info").innerHTML = `model ${esc((p.model || "").replace("|", " · "))}${p.nFeat ? `, ${p.nFeat} faktor` : ""}${
+      p.live ? `, data s.d. ${tgl((p.asOf || {}).prices)}` : `, dilatih ${String(p.trained_at || "").slice(0, 10)}`}`;
     draw("ch-proba", { type: "bar", data: { labels: items.map(r => CO[r.ticker].name), datasets: ["naik", "stabil", "turun"].map(k => ({
         label: DIR[k], data: items.map(r => r["proba_" + k]), backgroundColor: DIRC[k], borderColor: "#fff", borderWidth: { left: 2, right: 0 }, borderSkipped: false })) },
       options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: true },
@@ -203,7 +221,46 @@ async function renderPrediksi() {
       <td>${pill(r.prediction)}</td><td>${barsHTML(confidence(r))}</td><td class="num">${pct(r.proba_naik)}</td><td class="num">${pct(r.proba_stabil)}</td>
       <td class="num">${pct(r.proba_turun)}</td><td class="num">${pctv(r.current_value)}</td></tr>`).join("");
   } catch (e) { fail("#tbl-pred tbody", e); }
+  renderDaily();
   loadLive();
+}
+
+async function renderDaily() {
+  const info = document.getElementById("daily-info");
+  if (state.h === "4") {
+    info.textContent = "khusus perkiraan kuartal depan";
+    document.querySelector("#tbl-daily tbody").innerHTML = `<tr><td colspan="9" class="muted">Riwayat harian dicatat untuk perkiraan kuartal depan.</td></tr>`;
+    if (charts["ch-daily"]) charts["ch-daily"].destroy();
+    return;
+  }
+  try {
+    const d = await get("prediksi_harian?days=120");
+    const it = d.items, dates = [...new Set(it.map(x => x.date))].sort();
+    const score = x => (x ? x.proba_naik - x.proba_turun : null);
+    const at = (t, dt) => it.find(x => x.ticker === t && x.date === dt);
+    info.textContent = `${dates.length} hari, ${tgl(dates[0])} – ${tgl(dates[dates.length - 1])}`;
+    const back = it.filter(x => x.sumber === "hitung_mundur").map(x => x.date).sort();
+    document.getElementById("daily-backfill").textContent = back.length ? `Titik sebelum ${tgl(back[back.length - 1])} dihitung mundur saat model ini
+      mulai dipakai: data pasar dan berita pada tanggal itu, dengan laporan keuangan terakhir.` : "";
+    draw("ch-daily", { type: "line", data: { labels: dates, datasets: TICKS.map(t => ({ label: CO[t].name, borderColor: CO[t].c, backgroundColor: CO[t].c,
+        data: dates.map(dt => { const x = at(t, dt); return x ? +(score(x) * 100).toFixed(1) : null; }), spanGaps: true, tension: .2,
+        pointRadius: dates.map((dt, i) => (i === dates.length - 1 ? 3 : 0)) })) },
+      options: { plugins: { tooltip: { callbacks: { label: x => { const r = at(TICKS[x.datasetIndex], dates[x.dataIndex]);
+          return r ? `${x.dataset.label}: ${DIR[r.prediction]} (naik ${pct(r.proba_naik)}, turun ${pct(r.proba_turun)})` : ""; } } } },
+        scales: { y: { min: -100, max: 100, ticks: { callback: v => (v > 0 ? "+" : "") + v } }, x: { ticks: { maxTicksLimit: 8 }, grid: { display: false } } } } });
+    const last = dates[dates.length - 1], wk = dates[Math.max(0, dates.length - 6)];
+    document.querySelector("#tbl-daily tbody").innerHTML = TICKS.map(t => {
+      const a = at(t, last), b = at(t, wk); if (!a) return "";
+      const ch = b ? score(a) - score(b) : null;
+      return `<tr>${tic(t)}<td>${a.predicted_quarter}</td><td>${pill(a.prediction)}</td><td class="num">${signed(score(a) * 100, 0)}</td>
+        <td class="num">${b ? signed(score(b) * 100, 0) : "–"}</td><td class="num ${ch > 0 ? "up" : ch < 0 ? "down" : ""}">${ch == null ? "–" : signed(ch * 100, 0)}</td>
+        <td class="num">${signed(a.ret_q, 1, "%")}</td><td class="num">${signed(a.sent_mean, 2)}</td><td class="num">${signed(a.usd_idr_chg, 1, "%")}</td></tr>`;
+    }).join("");
+  } catch (e) {
+    info.textContent = "";
+    document.querySelector("#tbl-daily tbody").innerHTML = `<tr><td colspan="9" class="muted">Riwayat harian mulai tercatat setelah pipeline harian berikutnya
+      (hari bursa 17:30 WIB). ${esc(e.message)}</td></tr>`;
+  }
 }
 
 async function loadLive() {
@@ -253,7 +310,8 @@ async function renderAkurasi() {
   try {
     const m = await get("metrics" + HQ());
     const t = m.test || {}, b = m.baselines || {}, wf = m.walk_forward || {};
-    const bars = [["Model terpilih", t.accuracy, t.macro_f1], ["Model awal", (b.model_lama || {}).accuracy, (b.model_lama || {}).macro_f1],
+    const bars = [["Model terpilih", t.accuracy, t.macro_f1], ["Model v3", (b.model_v3 || {}).accuracy, (b.model_v3 || {}).macro_f1],
+      ["Model awal", (b.model_lama || {}).accuracy, (b.model_lama || {}).macro_f1],
       ["Cara naif", (b.persistence || {}).accuracy, (b.persistence || {}).macro_f1], ["Tebakan acak", 1 / 3, 1 / 3]].filter(x => x[1] != null);
     document.getElementById("acc-note").textContent = `${t.n || "?"} tebakan uji, ${(m.test_quarters || []).slice(0, 1)}–${(m.test_quarters || []).slice(-1)}`;
     draw("ch-compare", { type: "bar", data: { labels: bars.map(x => x[0]), datasets: [{ label: "Akurasi", data: bars.map(x => x[1]),

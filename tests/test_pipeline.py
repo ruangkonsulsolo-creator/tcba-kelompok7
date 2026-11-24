@@ -88,6 +88,29 @@ def test_end_to_end_local(tmp_path):
     status, an = api.analysis(lake, {"ratio": "roe", "lag": "next"})
     assert status == 200 and an["regresi"]["ok"] and {b["blok"] for b in an["regresi"]["blok"]} == {"pasar", "makro", "sentimen"}
     assert all(c["spearman_rho"] is None or -1 <= c["spearman_rho"] <= 1 for c in an["korelasi"]) and an["kesimpulan"]
+    # model dinamis: model terpilih WAJIB memakai data harian, sehingga perkiraan live ikut bergerak
+    m = api.metrics(lake, {})[1]
+    assert m["pool"] == "dinamis" and m["fitur_harian"] and live["fitur_live_dipakai"]
+    assert m["baselines"]["model_v3"] is None or 0 <= m["baselines"]["model_v3"]["accuracy"] <= 1
+    # riwayat harian: build_gold mencatat perkiraan hari ini (+ hitung mundur saat model baru dipakai)
+    from tcba import gold as _gold
+    snap = _gold.build_features(lake)["prediksi_harian"]
+    assert snap["status"] == "ok" and snap["rows_added"] > 3
+    status, hist = api.prediksi_harian(lake, {})
+    assert status == 200 and {"harian", "hitung_mundur"} <= {r["sumber"] for r in hist["items"]}
+    assert len({r["date"] for r in hist["items"]}) > 5
+    again = _gold.build_features(lake)["prediksi_harian"]
+    assert again["rows_total"] == snap["rows_total"]           # hari yang sama tidak dicatat dua kali
+
+
+def test_dynamic_candidates_use_daily_data():
+    sys.path.insert(0, os.path.join(ROOT, "aml", "src"))
+    import train
+    feats = ["roe_ttm", "roe_ttm_chg1", "roe_ttm_chg4", "npm_ttm_chg1", "rev_growth_yoy", "roe_proj_delta",
+             "base_gap", "ni_base_gap", "roe_q", "roe_q_drop", "evt_merger", "evt_akuntansi"] + train.PASAR
+    c = train.make_dynamic_candidates(feats, 0.9)
+    assert c and all(train.LIVE & set(v[1]) for v in c.values())
+    assert "proyeksi_mekanis|roe_proj_delta" not in c and "logistic_regression|proyeksi_pasar" in c
 
 
 def test_ols_and_partial_f():
