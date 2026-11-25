@@ -87,6 +87,7 @@ LIVE = {"ret_q", "vol_q", "volume_chg", "excess_ret_q", "ret_jkse", "usd_idr_avg
         "bi_rate_chg", "inflation_yoy", "sent_mean", "sent_n", "sent_neg_share", "has_news"}
 # Sinyal harian untuk set fitur gabungan. sent_n/has_news tidak dipakai: jumlah berita RSS harian tidak setara
 # dengan arsip GDELT kuartalan yang dipakai saat melatih.
+NOT_LIVE_SAFE = {"sent_n", "has_news"}
 PASAR = ["ret_q", "vol_q", "excess_ret_q", "usd_idr_chg", "bi_rate_chg", "inflation_yoy", "sent_mean", "sent_neg_share"]
 
 
@@ -123,8 +124,11 @@ def make_dynamic_candidates(all_features: list[str], thr: float, horizon: int = 
     """Kandidat MODEL DINAMIS: hanya model yang memakai >= 1 fitur harian (pasar, makro, berita), sehingga
     perkiraannya ikut bergerak setiap kali data harian berubah. Berisi kandidat lama yang memenuhi syarat itu,
     plus gabungan 'fundamental + sinyal pasar'. Seleksinya tetap walk-forward, tanpa melihat data uji."""
-    out = {k: v for k, v in make_candidates(all_features, thr, horizon, target).items() if LIVE & set(v[1])}
-    pasar = [f for f in PASAR if f in all_features]
+    # Jumlah berita tidak setara antara data latih (arsip GDELT, maks 25 judul/kuartal) dan data langsung
+    # (Google News ±100 judul/90 hari); bila dipakai, model real-time salah membaca "banyak berita" sebagai sinyal.
+    safe = [f for f in all_features if f not in NOT_LIVE_SAFE]
+    out = {k: v for k, v in make_candidates(safe, thr, horizon, target).items() if LIVE & set(v[1])}
+    pasar = [f for f in PASAR if f in safe]
     if not pasar:
         return out
     combos = {"pasar": [f for f in ("roe_ttm", "roe_ttm_chg1") if f in all_features] + pasar}

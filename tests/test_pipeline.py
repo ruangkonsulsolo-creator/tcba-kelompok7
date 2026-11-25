@@ -115,6 +115,8 @@ def test_dynamic_candidates_use_daily_data():
              "base_gap", "ni_base_gap", "roe_q", "roe_q_drop", "evt_merger", "evt_akuntansi"] + train.PASAR
     c = train.make_dynamic_candidates(feats, 0.9)
     assert c and all(train.LIVE & set(v[1]) for v in c.values())
+    c2 = train.make_dynamic_candidates(feats + ["sent_n", "has_news", "vol_q"], 0.9)
+    assert not any({"sent_n", "has_news"} & set(v[1]) for v in c2.values())
     assert "proyeksi_mekanis|roe_proj_delta" not in c and "logistic_regression|proyeksi_pasar" in c
 
 
