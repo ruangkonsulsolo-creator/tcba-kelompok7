@@ -223,3 +223,35 @@ footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 0 
 .co-drv { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
 .rt-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #1f9d55; margin-right: 6px; animation: rtp 2s infinite; }
 @keyframes rtp { 50% { opacity: .3; } }
+
+/* ================= tema putih sederhana ================= */
+:root { --page: #ffffff; --line: #e4e8e8; --grid: #eef1f1; }
+.masthead { background: #fff; color: var(--ink); border-bottom: 1px solid var(--line); }
+.brand-sub, .status dt { color: var(--muted); }
+.sig i { background: var(--accent); }
+.status dd.bad { color: var(--down); }
+.tabs { background: #fff; border-bottom: 1px solid var(--line); }
+.tabs button { color: var(--ink-2); }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabs button[hidden] { display: none; }
+.panel, .co { border: 1px solid var(--line); }
+.co { border-top: 4px solid var(--c); }
+.seg { background: #f1f3f3; }
+.callout { background: #f6f8f8; color: var(--ink); border: 1px solid var(--line); }
+.sim { background: #f7f9f9; }
+.foot-links { margin: 0 0 6px; }
+.foot-links a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.foot-links a:hover { text-decoration: underline; }
+/* kartu prediksi */
+.co-pred2 { border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 8px; }
+.pred-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pill.big { font-size: 16px; padding: 5px 14px; }
+.pred-q { font-size: 13px; color: var(--ink-2); }
+.pred-conf { font-size: 12.5px; color: var(--muted); margin-left: auto; }
+.pbar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--grid); }
+.pbar i { display: block; height: 100%; }
+.pbar i.naik { background: var(--up); } .pbar i.stabil { background: #d4a72c; } .pbar i.turun { background: var(--down); }
+.pbar-l { font-size: 12.5px; color: var(--ink-2); display: flex; gap: 12px; flex-wrap: wrap; }
+.pbar-l b { font-weight: 700; }
+.drv { font-size: 12.5px; color: var(--ink-2); }

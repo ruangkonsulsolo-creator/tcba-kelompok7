@@ -171,8 +171,13 @@ async function renderRingkasan() {
         <span class="co-roe-l">ROE ${r.base_quarter}<br>${hist.length > 4 ? `${signed(last.roe_ttm - hist[hist.length - 5].roe_ttm, 1, " poin")} dibanding setahun lalu` : ""}</span></div>
       <div class="spark-wrap"><div class="spark"><canvas id="sp-${r.ticker}" aria-label="ROE ${co.name} 12 kuartal terakhir"></canvas></div>
       <div class="spark-l">ROE 12 kuartal terakhir</div></div>
-      <div class="co-pred">${barsHTML(c)}<p>${sentence(r, ratioName)}${p.rt ? `<span class="co-drv" style="display:block">Naik ${pct(r.proba_naik)} · Stabil ${pct(r.proba_stabil)} · Turun ${pct(r.proba_turun)}${
-        (r.faktor || []).length ? `<br>Pendorong terbesar: ${esc(r.faktor[0].label)} (${signed(r.faktor[0].sumbangan * 100, 0)})` : ""}</span>` : ""}</p></div>
+      <div class="co-pred2">
+        <div class="pred-top"><span class="pill big ${r.prediction}">${ARROW[r.prediction]} ${DIR[r.prediction]}</span>
+          <span class="pred-q">ROE ${r.predicted_quarter}</span><span class="pred-conf">${c.label}</span></div>
+        <div class="pbar" aria-hidden="true">${["naik", "stabil", "turun"].map(k => `<i class="${k}" style="width:${(r["proba_" + k] * 100).toFixed(1)}%"></i>`).join("")}</div>
+        <div class="pbar-l"><span>Naik <b>${pct(r.proba_naik)}</b></span><span>Stabil <b>${pct(r.proba_stabil)}</b></span><span>Turun <b>${pct(r.proba_turun)}</b></span></div>
+        ${p.rt && (r.faktor || []).length ? `<div class="drv">Pendorong utama: <b>${esc(r.faktor[0].label)}</b> (${r.faktor[0].sumbangan > 0 ? "ke arah naik" : "ke arah turun"})</div>` : ""}
+      </div>
     </article>`;
   }).join("");
   items.forEach(r => {
@@ -527,13 +532,14 @@ function init() {
   document.querySelectorAll(".tabs [role=tab]").forEach(b => b.addEventListener("click", () => showTab(b.id.slice(2))));
   document.querySelector(".tabs").addEventListener("keydown", e => {
     if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
-    const tabs = [...document.querySelectorAll(".tabs [role=tab]")], i = tabs.findIndex(b => b.getAttribute("aria-selected") === "true");
+    const tabs = [...document.querySelectorAll(".tabs [role=tab]:not([hidden])")], i = tabs.findIndex(b => b.getAttribute("aria-selected") === "true");
     const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; n.focus(); n.click();
   });
   segment(".horizon .seg", "h", h => { state.h = h; lastLive = {}; RENDER[state.tab](); });
   segment("hist-ratio", "r", r => { state.histRatio = r; get("ratios").then(renderHist); });
   segment("px-range", "d", d => { state.pxDays = +d; renderPasar(); });
   ["an-ratio", "an-lag", "an-tic"].forEach(id => (document.getElementById(id).onchange = renderAnalisis));
+  document.querySelectorAll("[data-tab]").forEach(a => (a.onclick = e => { e.preventDefault(); showTab(a.dataset.tab); window.scrollTo(0, 0); }));
   document.getElementById("live-run").onclick = loadLive;
   document.getElementById("live-tic").onchange = loadLive;
   document.querySelectorAll("#sim-box input[data-f]").forEach(i => (i.onchange = loadLive));

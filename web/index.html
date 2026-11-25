@@ -23,7 +23,7 @@
   </div>
   <dl class="status" id="status" aria-live="polite">
     <div><dt>Data keuangan s.d.</dt><dd id="st-data">–</dd></div>
-    <div><dt>Model</dt><dd id="st-model">–</dd></div>
+    <div><dt>Model kuartalan</dt><dd id="st-model">–</dd></div>
     <div><dt>Dilatih ulang</dt><dd id="st-retrain">–</dd></div>
     <div><dt>Sistem</dt><dd id="st-api">memeriksa…</dd></div>
   </dl>
@@ -32,10 +32,10 @@
 <nav class="tabs" role="tablist" aria-label="Bagian dashboard">
   <button role="tab" aria-selected="true" aria-controls="tab-ringkasan" id="t-ringkasan">Ringkasan</button>
   <button role="tab" aria-selected="false" aria-controls="tab-prediksi" id="t-prediksi">Prediksi</button>
-  <button role="tab" aria-selected="false" aria-controls="tab-akurasi" id="t-akurasi">Akurasi model</button>
-  <button role="tab" aria-selected="false" aria-controls="tab-analisis" id="t-analisis">Analisis pengaruh</button>
+  <button role="tab" aria-selected="false" aria-controls="tab-akurasi" id="t-akurasi">Akurasi</button>
+  <button role="tab" aria-selected="false" aria-controls="tab-analisis" id="t-analisis" hidden>Analisis pengaruh</button>
   <button role="tab" aria-selected="false" aria-controls="tab-pasar" id="t-pasar">Pasar &amp; makro</button>
-  <button role="tab" aria-selected="false" aria-controls="tab-tentang" id="t-tentang">Tentang data</button>
+  <button role="tab" aria-selected="false" aria-controls="tab-tentang" id="t-tentang" hidden>Tentang data</button>
 </nav>
 
 <main>
@@ -44,9 +44,8 @@
     <div class="hero">
       <div class="hero-text">
         <h1 id="hero-title">Memuat prediksi…</h1>
-        <p id="hero-sub" class="lede">TCBA 7 Project membaca laporan keuangan, harga saham, kurs, suku bunga, inflasi, dan berita
-          untuk memperkirakan apakah <abbr data-term="roe">ROE</abbr> tiga operator telekomunikasi terbesar Indonesia akan naik,
-          stabil, atau turun.</p>
+        <p id="hero-sub" class="lede">Perkiraan arah <abbr data-term="roe">ROE</abbr> (laba dibagi modal) tiga operator telekomunikasi:
+          <b class="dir naik">naik</b>, <b class="dir stabil">stabil</b>, atau <b class="dir turun">turun</b> lebih dari 0,91 poin persen di kuartal berikutnya.</p>
         <p class="note asof" id="hero-asof"></p>
       </div>
       <div class="horizon">
@@ -124,7 +123,7 @@
       </article>
     </div>
 
-    <article class="panel live">
+    <article class="panel live" hidden>
       <header class="panel-head">
         <h2>Hitung ulang sekarang <span class="badge live-badge" id="live-badge">langsung</span></h2>
         <span class="hint" id="live-info">Menghitung…</span>
@@ -181,7 +180,7 @@
     </article>
 
     <div class="grid2">
-      <article class="panel">
+      <article class="panel" hidden>
         <header class="panel-head"><h2>Faktor yang paling dipakai model</h2><span class="hint"><abbr data-term="importance">permutation importance</abbr></span></header>
         <div class="chart"><canvas id="ch-fi" aria-label="Fitur paling berpengaruh"></canvas></div>
       </article>
@@ -304,7 +303,9 @@
 </main>
 
 <div class="tip" id="tip" role="tooltip" hidden></div>
-<footer>Sumber data: laporan keuangan emiten (IDX), Yahoo Finance, Frankfurter (ECB), Bank Indonesia, BPS, Google News dan GDELT.
+<footer><p class="foot-links"><a href="#analisis" data-tab="analisis">Analisis statistik pengaruh data pasar &amp; berita</a> ·
+  <a href="#tentang" data-tab="tentang">Tentang data &amp; cara kerja</a></p>
+  Sumber data: laporan keuangan emiten (IDX), Yahoo Finance, Frankfurter (ECB), Bank Indonesia, BPS, Google News dan GDELT.
   Bukan rekomendasi investasi.</footer>
 <script src="app.js"></script>
 </body>
