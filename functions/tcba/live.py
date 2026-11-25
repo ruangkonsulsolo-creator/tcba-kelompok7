@@ -20,6 +20,7 @@ Parameter query opsional dengan nama fitur (mis. ?bi_rate=6.5&sent_mean=-0.3) di
 from __future__ import annotations
 
 import io
+import os
 import time
 
 import numpy as np
@@ -58,20 +59,32 @@ def _model_paths() -> None:
             sys.path.append(p)
 
 
-def load_model(lake: Lake, horizon: int = 1) -> dict | None:
-    """Model di-cache per (horizon, run_id): setelah retrain, panggilan berikutnya otomatis memakai model baru."""
+def model_dir(horizon: int = 1, variant: str = "kuartal") -> str:
+    """kuartal = ml/latest, tahunan = ml/latest/h4, realtime = ml/latest/realtime (model yang memakai data harian)."""
+    if variant == "realtime":
+        return f"{ML}/realtime"
+    return ML if horizon == 1 else f"{ML}/h4"
+
+
+def variant_of(q: dict | None) -> str:
+    return "realtime" if str((q or {}).get("model", "")).strip().lower() == "realtime" else "kuartal"
+
+
+def load_model(lake: Lake, horizon: int = 1, variant: str = "kuartal") -> dict | None:
+    """Model di-cache per (horizon, varian, run_id): setelah retrain, panggilan berikutnya otomatis memakai model baru."""
     import joblib
     _model_paths()
-    d = ML if horizon == 1 else f"{ML}/h4"
+    d = model_dir(horizon, variant)
     if not lake.exists(G, f"{d}/model.pkl"):
         return None
     run_id = "latest"
     if lake.exists(G, f"{d}/metrics.json"):
         run_id = str(lake.read_json(G, f"{d}/metrics.json").get("run_id") or "latest")
-    hit = _MODEL.get(horizon)
+    key = (1 if variant == "realtime" else horizon, variant)
+    hit = _MODEL.get(key)
     if not hit or hit["run_id"] != run_id:
-        _MODEL[horizon] = {"run_id": run_id, "bundle": joblib.load(io.BytesIO(lake.read_bytes(G, f"{d}/model.pkl")))}
-    return _MODEL[horizon]["bundle"]
+        _MODEL[key] = {"run_id": run_id, "bundle": joblib.load(io.BytesIO(lake.read_bytes(G, f"{d}/model.pkl")))}
+    return _MODEL[key]["bundle"]
 
 
 def _cached(lake: Lake, container: str, path: str) -> pd.DataFrame:
@@ -179,12 +192,140 @@ def _num(v):
     return round(float(v), 4)
 
 
+# ----------------------------------------------------------------------------- data real-time (langsung dari sumber)
+_FRESH: dict = {}
+LABELS = {"ret_q": "Return saham 90 hari", "vol_q": "Volatilitas saham", "volume_chg": "Perubahan volume",
+          "excess_ret_q": "Return vs IHSG", "ret_jkse": "Return IHSG", "usd_idr_avg": "Kurs USD/IDR",
+          "usd_idr_chg": "Perubahan kurs USD/IDR", "bi_rate": "BI-Rate", "bi_rate_chg": "Perubahan BI-Rate",
+          "inflation_yoy": "Inflasi (YoY)", "sent_mean": "Sentimen berita emiten", "sent_n": "Jumlah berita",
+          "sent_neg_share": "Porsi berita negatif", "has_news": "Ada berita"}
+
+
+def _score_news(df: pd.DataFrame, cache: pd.DataFrame) -> pd.DataFrame:
+    """Rapikan judul RSS seperti Silver; skor sentimen diambil dari cache Silver, judul baru dinilai leksikon."""
+    from . import sentiment
+    from .silver import _nid, _norm_title
+    if df.empty:
+        return df
+    df = df.copy()
+    df["title"] = df["title"].map(_norm_title)
+    df = df[df["title"].str.len() > 15].copy()
+    df["published_utc"] = pd.to_datetime(df["published_utc"], utc=True, errors="coerce")
+    df = df.dropna(subset=["published_utc"])
+    df["news_id"] = [_nid(t, x) for t, x in zip(df["ticker"], df["title"])]
+    df = df.drop_duplicates("news_id")
+    known = cache.set_index("news_id") if len(cache) and "news_id" in cache else pd.DataFrame()
+    rows = []
+    for _, r in df.iterrows():
+        if len(known) and r["news_id"] in known.index and pd.notna(known.at[r["news_id"], "score"]):
+            k = known.loc[r["news_id"]]
+            sc = {c: k[c] for c in ("sentiment", "pos", "neu", "neg", "score", "method")}
+        else:
+            sc = sentiment.lexicon_score(r["title"])
+        rows.append({**r.to_dict(), **sc})
+    return pd.DataFrame(rows)
+
+
+def fresh_frames(lake: Lake, save: bool = False) -> dict:
+    """Ambil harga (Yahoo), kurs (Frankfurter), dan berita (Google News RSS) TERBARU langsung dari sumber, lalu
+    gabungkan dengan riwayat di Silver. Di-cache REALTIME_TTL_SECONDS. save=True: respons mentah juga disimpan ke
+    Bronze (dipakai pemicu terjadwal), sehingga Silver malam ikut memakainya."""
+    import datetime as dt
+    from concurrent.futures import ThreadPoolExecutor
+    from . import config, sources
+    hit = _FRESH.get("v")
+    if hit and not save and time.time() - hit[0] < config.REALTIME_TTL_SECONDS:
+        return hit[1]
+    offline = os.getenv("TCBA_REALTIME_FETCH", "1") == "0"          # untuk tes/offline: pakai Silver saja
+    today = pd.Timestamp.now(tz="Asia/Jakarta").date()
+    start, end = today - dt.timedelta(days=150), today + dt.timedelta(days=1)
+    stamp = pd.Timestamp.now(tz="Asia/Jakarta")
+    day, ts = stamp.strftime("%Y-%m-%d"), stamp.strftime("%Y%m%dT%H%M%S")
+    symbols = {k: v["yahoo"] for k, v in config.TICKERS.items()} | config.MARKET_INDEX
+    jobs = {("px", t): (lambda s=s: sources.fetch_yahoo_chart(s, start, end)) for t, s in symbols.items()}
+    jobs[("fx", "USDIDR")] = lambda: sources.fetch_frankfurter(start, today)
+    for t, v in config.TICKERS.items():
+        jobs[("news", t)] = (lambda q=v["news_query"]: sources.fetch_google_news_rss(q))
+    jobs[("news", "MAKRO")] = lambda: sources.fetch_google_news_rss(config.MACRO_NEWS_QUERY)
+    raw, status = {}, {}
+    if offline:
+        jobs = {}
+        status = {"semua": "dimatikan (TCBA_REALTIME_FETCH=0)"}
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as ex:
+        futs = {k: ex.submit(f) for k, f in jobs.items()}
+        for k, f in futs.items():
+            try:
+                raw[k] = f.result(timeout=25)
+                status[f"{k[0]}:{k[1]}"] = "ok"
+            except Exception as e:  # noqa: BLE001
+                status[f"{k[0]}:{k[1]}"] = f"gagal: {str(e)[:80]}"
+    if save:
+        for (kind, t), b in raw.items():
+            path = {"px": f"market/prices/symbol={symbols.get(t)}/ingest_date={day}/yahoo_chart_{ts}.json",
+                    "fx": f"macro/fx_usdidr/ingest_date={day}/frankfurter_{ts}.json",
+                    "news": (f"news/source=googlenews/ticker={t}/ingest_date={day}/rss_{ts}.xml" if t != "MAKRO"
+                             else f"news_makro/source=googlenews/ingest_date={day}/rss_{ts}.xml")}[kind]
+            try:
+                lake.write_bytes(config.BRONZE, path, b, overwrite=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+    prices = _cached(lake, S, "market/prices_daily.parquet")
+    fr = [sources.parse_yahoo_chart(b, t) for (k, t), b in raw.items() if k == "px"]
+    fr = [f for f in fr if len(f)]
+    if fr:
+        new = pd.concat(fr, ignore_index=True)
+        new["date"] = pd.to_datetime(new["date"])
+        prices = (pd.concat([prices.assign(date=pd.to_datetime(prices["date"])), new], ignore_index=True)
+                  if len(prices) else new).drop_duplicates(["ticker", "date"], keep="last")
+    fx = _cached(lake, S, "macro/fx_usdidr_daily.parquet")
+    if ("fx", "USDIDR") in raw:
+        nf = sources.parse_frankfurter(raw[("fx", "USDIDR")])
+        if len(nf):
+            nf["date"] = pd.to_datetime(nf["date"])
+            fx = (pd.concat([fx.assign(date=pd.to_datetime(fx["date"])), nf], ignore_index=True) if len(fx) else nf
+                  ).drop_duplicates("date", keep="last").sort_values("date")
+    cache = _cached(lake, S, "news/news_scored.parquet")
+    nn = [sources.parse_rss(b, t) for (k, t), b in raw.items() if k == "news" and t != "MAKRO"]
+    nn = _score_news(pd.concat(nn, ignore_index=True), cache) if any(len(x) for x in nn) else pd.DataFrame()
+    news = cache
+    if len(nn):
+        news = pd.concat([cache, nn[[c for c in nn.columns if c in cache.columns or not len(cache)]]], ignore_index=True)
+        news["published_utc"] = pd.to_datetime(news["published_utc"], utc=True, errors="coerce")
+        news = news.drop_duplicates("news_id", keep="first")
+    makro = pd.DataFrame()
+    if ("news", "MAKRO") in raw:
+        makro = _score_news(sources.parse_rss(raw[("news", "MAKRO")], "MAKRO"), pd.DataFrame())
+    out = {"prices": prices, "fx": fx, "news": news, "makro": makro, "status": status,
+           "fetched_at": stamp.strftime("%Y-%m-%d %H:%M:%S") + " WIB"}
+    _FRESH["v"] = (time.time(), out)
+    return out
+
+
+def makro_summary(makro: pd.DataFrame, days: int = 7, top: int = 8) -> dict:
+    if makro is None or makro.empty:
+        return {"n": 0, "sent_mean": None, "headlines": []}
+    m = makro[makro["published_utc"] > pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
+    m = m.sort_values("published_utc", ascending=False)
+    return {"n": int(len(m)), "days": days, "sent_mean": _num(m["score"].mean()) if len(m) else None,
+            "neg_share": _num((m["sentiment"] == "negative").mean()) if len(m) else None,
+            "headlines": [{"title": r["title"], "score": _num(r["score"]), "sentiment": r["sentiment"],
+                           "published_utc": str(r["published_utc"])[:16], "source": r.get("source"), "url": r.get("url")}
+                          for _, r in m.head(top).iterrows()]}
+
+
+def _medians(lake: Lake, cols: list[str]) -> dict:
+    f = _cached(lake, G, "features/features_quarterly.parquet")
+    return {c: float(pd.to_numeric(f[c], errors="coerce").median()) for c in cols if c in f}
+
+
 def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None = None):
     t0 = time.perf_counter()
     q = q or {}
     from .api import horizon_of
-    horizon = horizon_of(q)
-    bundle = load_model(lake, horizon)
+    variant = variant_of(q)
+    horizon = 1 if variant == "realtime" else horizon_of(q)
+    bundle = load_model(lake, horizon, variant)
     if bundle is None:
         return 404, {"error": "Model belum tersedia. Jalankan retrain dulu.", "items": []}
     feats = _cached(lake, G, "features/features_quarterly.parquet")
@@ -194,7 +335,7 @@ def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None =
 
     sim = {}
     for k, v in q.items():
-        if k in ("ticker", "horizon"):
+        if k in ("ticker", "horizon", "model", "fresh", "faktor"):
             continue
         if k in cols:
             try:
@@ -202,11 +343,15 @@ def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None =
             except (TypeError, ValueError):
                 pass
 
-    prices = _cached(lake, S, "market/prices_daily.parquet")
-    macro = macro_window(_cached(lake, S, "macro/fx_usdidr_daily.parquet"),
+    fresh = as_of is None and (variant == "realtime" or str(q.get("fresh", "")) == "1")
+    fr = fresh_frames(lake) if fresh else None
+    prices = fr["prices"] if fr else _cached(lake, S, "market/prices_daily.parquet")
+    macro = macro_window(fr["fx"] if fr else _cached(lake, S, "macro/fx_usdidr_daily.parquet"),
                          _cached(lake, S, "manual_clean/bi_rate.parquet"),
                          _cached(lake, S, "manual_clean/inflation.parquet"), as_of)
-    news = _cached(lake, S, "news/news_scored.parquet")
+    news = fr["news"] if fr else _cached(lake, S, "news/news_scored.parquet")
+    want_contrib = as_of is None and (variant == "realtime" or str(q.get("faktor", "")) == "1")
+    med = _medians(lake, [c for c in cols if c in LIVE_FEATURES]) if want_contrib else {}
 
     latest = feats.sort_values("quarter").groupby("ticker").tail(1)
     want = str(q.get("ticker") or "").upper()
@@ -232,6 +377,19 @@ def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None =
         pr = model.predict_proba(X)[0]
         classes = list(model.classes_)
         proba = {c: round(float(v), 4) for c, v in zip(classes, pr)}
+        contrib = []
+        if med:                        # sumbangan tiap faktor harian: skor sekarang - skor bila faktor itu "normal"
+            ci = {c: i for i, c in enumerate(classes)}
+            sc = lambda p: float(p[ci["naik"]] - p[ci["turun"]]) if "naik" in ci and "turun" in ci else 0.0  # noqa: E731
+            s0 = sc(pr)
+            for f, mv in med.items():
+                if pd.isna(X.at[0, f]) or np.isnan(mv):
+                    continue
+                X2 = X.copy()
+                X2.loc[0, f] = mv
+                contrib.append({"fitur": f, "label": LABELS.get(f, f), "nilai": _num(X.at[0, f]), "median_latih": _num(mv),
+                                "sumbangan": round(s0 - sc(model.predict_proba(X2)[0]), 4)})
+            contrib.sort(key=lambda d: -abs(d["sumbangan"]))
         pred_q = str(base.get("predicted_quarter" if horizon == 1 else "predicted_quarter_4q",
                               base.get("predicted_quarter")))
         items.append({
@@ -243,10 +401,14 @@ def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None =
             "live_features": {k: _num(sim.get(k, live.get(k))) for k in LIVE_FEATURES},
             "data_as_of": {"prices": mk["prices_as_of"], "fx": macro["fx_as_of"], "news": nw["news_as_of"]},
             "fundamentals_stale": str(base["quarter"]) < str(pd.Period(cur_q, freq="Q") - 1),
+            "faktor": contrib,
         })
 
     return 200, {
-        "mode": "simulasi" if sim else "live", "horizon": horizon,
+        "mode": "simulasi" if sim else "live", "horizon": horizon, "varian": variant,
+        "data_langsung": bool(fr), "diambil": fr["fetched_at"] if fr else None,
+        "status_sumber": fr["status"] if fr else None,
+        "makro_geopolitik": makro_summary(fr["makro"]) if fr else None,
         "simulation": sim,
         "window_days": WINDOW_DAYS,
         "generated_at": _utcnow().isoformat() + "Z",
@@ -260,35 +422,39 @@ def predict_live(lake: Lake, q: dict | None = None, as_of: pd.Timestamp | None =
     }
 
 
-# ----------------------------------------------------------------------------- riwayat prediksi harian
-HISTORY = "ml/history/prediksi_harian.parquet"
+# ----------------------------------------------------------------------------- riwayat prediksi real-time
+HISTORY = "ml/history/realtime.parquet"
 BACKFILL_DAYS = 30
 
 
-def _snap_rows(res: dict, date: str, source: str) -> list[dict]:
+def _snap_rows(res: dict, when: pd.Timestamp, source: str) -> list[dict]:
     rows = []
     for x in res.get("items", []):
         lf = x.get("live_features") or {}
-        rows.append({"date": date, "ticker": x["ticker"], "prediction": x["prediction"],
-                     "proba_naik": x["proba_naik"], "proba_stabil": x["proba_stabil"], "proba_turun": x["proba_turun"],
-                     "fundamental_quarter": x["fundamental_quarter"], "predicted_quarter": x["predicted_quarter"],
-                     "ret_q": lf.get("ret_q"), "vol_q": lf.get("vol_q"), "usd_idr_chg": lf.get("usd_idr_chg"),
-                     "bi_rate": lf.get("bi_rate"), "inflation_yoy": lf.get("inflation_yoy"),
+        rows.append({"ts": when.strftime("%Y-%m-%d %H:%M"), "date": when.strftime("%Y-%m-%d"), "ticker": x["ticker"],
+                     "prediction": x["prediction"], "proba_naik": x["proba_naik"], "proba_stabil": x["proba_stabil"],
+                     "proba_turun": x["proba_turun"], "fundamental_quarter": x["fundamental_quarter"],
+                     "predicted_quarter": x["predicted_quarter"],
+                     "ret_q": lf.get("ret_q"), "vol_q": lf.get("vol_q"), "excess_ret_q": lf.get("excess_ret_q"),
+                     "usd_idr_chg": lf.get("usd_idr_chg"), "bi_rate": lf.get("bi_rate"), "inflation_yoy": lf.get("inflation_yoy"),
                      "sent_mean": lf.get("sent_mean"), "sent_neg_share": lf.get("sent_neg_share"),
+                     "makro_sent": (res.get("makro_geopolitik") or {}).get("sent_mean"),
                      "prices_as_of": (x.get("data_as_of") or {}).get("prices"),
-                     "model": res.get("model"), "run_id": res.get("run_id"), "sumber": source,
+                     "model": res.get("model"), "run_id": str(res.get("run_id")), "sumber": source,
                      "recorded_at": _utcnow().isoformat() + "Z"})
     return rows
 
 
-def snapshot_daily(lake: Lake) -> dict:
-    """Simpan perkiraan kuartal depan HARI INI (dipanggil setelah build_gold di pipeline harian).
-    Riwayat dimulai ulang setiap kali model berganti (run_id baru): 30 hari ke belakang dihitung memakai data
-    pasar/kurs/berita pada tiap tanggal itu dan laporan keuangan terakhir (ditandai sumber='hitung_mundur')."""
-    bundle = load_model(lake, 1)
+def snapshot_realtime(lake: Lake, save: bool = False, source: str = "terjadwal") -> dict:
+    """Catat prediksi real-time saat ini ke riwayat. Dipanggil pemicu terjadwal (tiap 30 menit di jam bursa) dan
+    setelah build_gold. Saat model real-time baru pertama dipakai, 30 hari ke belakang dihitung mundur (harian)
+    memakai data pasar/kurs/berita pada tiap tanggal dan laporan keuangan terakhir (sumber='hitung_mundur')."""
+    bundle = load_model(lake, 1, "realtime")
     if bundle is None:
-        return {"status": "skipped", "reason": "model belum ada (jalankan retrain)"}
-    _DATA.clear()                                   # pastikan memakai Silver yang baru dibangun
+        return {"status": "skipped", "reason": "model real-time belum ada (jalankan retrain)"}
+    _DATA.clear()
+    _FRESH.clear()
+    q = {"model": "realtime"}
     hist = lake.read_parquet_or_empty(G, HISTORY)
     run_id = str(bundle.get("run_id"))
     rows = []
@@ -297,18 +463,20 @@ def snapshot_daily(lake: Lake) -> dict:
         days = pd.to_datetime(prices["date"]).drop_duplicates().sort_values()
         days = days[days > days.max() - pd.Timedelta(days=BACKFILL_DAYS)].iloc[:-1]
         for d in days:
-            st, res = predict_live(lake, {}, as_of=d)
+            st, res = predict_live(lake, q, as_of=d)
             if st == 200:
-                rows += _snap_rows(res, str(d.date()), "hitung_mundur")
-    status, res = predict_live(lake, {})
+                rows += _snap_rows(res, d + pd.Timedelta(hours=16), "hitung_mundur")
+    if save:
+        fresh_frames(lake, save=True)
+    status, res = predict_live(lake, q)
     if status != 200:
         return {"status": "failed", "reason": res.get("error")}
-    today = str(pd.Timestamp.now(tz="Asia/Jakarta").date())
-    rows += _snap_rows(res, today, "harian")
+    now = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
+    rows += _snap_rows(res, now, source)
     new = pd.DataFrame(rows)
     out = pd.concat([hist, new], ignore_index=True) if len(hist) else new
-    out = out.drop_duplicates(["date", "ticker", "run_id"], keep="last").sort_values(["date", "ticker"]).reset_index(drop=True)
+    out = out.drop_duplicates(["ts", "ticker", "run_id"], keep="last").sort_values(["ts", "ticker"]).reset_index(drop=True)
     lake.write_parquet(G, HISTORY, out)
-    return {"status": "ok", "rows_added": len(new), "rows_total": len(out), "date": today,
-            "fitur_harian_dipakai": res.get("fitur_live_dipakai"),
+    return {"status": "ok", "rows_added": len(new), "rows_total": len(out), "ts": now.strftime("%Y-%m-%d %H:%M"),
+            "status_sumber": res.get("status_sumber"),
             "prediksi": {x["ticker"]: x["prediction"] for x in res["items"]}}

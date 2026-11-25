@@ -88,19 +88,24 @@ def test_end_to_end_local(tmp_path):
     status, an = api.analysis(lake, {"ratio": "roe", "lag": "next"})
     assert status == 200 and an["regresi"]["ok"] and {b["blok"] for b in an["regresi"]["blok"]} == {"pasar", "makro", "sentimen"}
     assert all(c["spearman_rho"] is None or -1 <= c["spearman_rho"] <= 1 for c in an["korelasi"]) and an["kesimpulan"]
-    # model dinamis: model terpilih WAJIB memakai data harian, sehingga perkiraan live ikut bergerak
+    # 3 prediksi: kuartal (semua kandidat), tahunan (h4), real-time (wajib memakai data harian)
+    os.environ["TCBA_REALTIME_FETCH"] = "0"
     m = api.metrics(lake, {})[1]
-    assert m["pool"] == "dinamis" and m["fitur_harian"] and live["fitur_live_dipakai"]
-    assert m["baselines"]["model_v3"] is None or 0 <= m["baselines"]["model_v3"]["accuracy"] <= 1
-    # riwayat harian: build_gold mencatat perkiraan hari ini (+ hitung mundur saat model baru dipakai)
+    assert m["pool"] == "semua"
+    mrt = api.metrics(lake, {"model": "realtime"})[1]
+    assert mrt["pool"] == "dinamis" and mrt["fitur_harian"]
+    assert api.health(lake, {})[1]["realtime_ready"]
+    st, rt = api.predict_live(lake, {"model": "realtime"})
+    assert st == 200 and rt["varian"] == "realtime" and rt["fitur_live_dipakai"] and len(rt["items"]) == 3
+    assert rt["items"][0]["faktor"] and {"fitur", "sumbangan"} <= set(rt["items"][0]["faktor"][0])
+    assert api.predictions(lake, {"model": "realtime"})[0] == 200
+    # riwayat real-time: build_gold mencatat prediksi (+ hitung mundur saat model baru dipakai)
     from tcba import gold as _gold
-    snap = _gold.build_features(lake)["prediksi_harian"]
+    snap = _gold.build_features(lake)["prediksi_realtime"]
     assert snap["status"] == "ok" and snap["rows_added"] > 3
-    status, hist = api.prediksi_harian(lake, {})
+    status, hist = api.realtime_history(lake, {})
     assert status == 200 and {"harian", "hitung_mundur"} <= {r["sumber"] for r in hist["items"]}
-    assert len({r["date"] for r in hist["items"]}) > 5
-    again = _gold.build_features(lake)["prediksi_harian"]
-    assert again["rows_total"] == snap["rows_total"]           # hari yang sama tidak dicatat dua kali
+    assert len({r["ts"] for r in hist["items"]}) > 5
 
 
 def test_dynamic_candidates_use_daily_data():

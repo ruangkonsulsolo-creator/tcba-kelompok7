@@ -8,7 +8,8 @@ Endpoint (prefix /api):
     GET  predict_live   inferensi real-time dari data terbaru (+ simulasi what-if lewat query)
     GET  evaluation     prediksi yang pernah dibuat vs nilai aktual yang sudah terbit
     GET  analysis       uji korelasi & regresi pengaruh pasar/makro/sentimen terhadap rasio profitabilitas
-    GET  prediksi_harian     perkiraan kuartal depan dari hari ke hari (dicatat pipeline harian)
+    GET  realtime_history    riwayat prediksi real-time (tiap 30 menit jam bursa + harian); alias: prediksi_harian
+  Parameter ?model=realtime pada predict_live/predictions/metrics/backtest = model real-time.
   Parameter ?horizon=4 pada predictions/backtest/metrics/predict_live/evaluation = prediksi tahun depan.
   API prediksi on-demand (butuh function key):
     POST predict
@@ -144,6 +145,21 @@ def analysis(req): return _api("analysis", req)
 
 @app.route(route="prediksi_harian", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
 def prediksi_harian(req): return _api("prediksi_harian", req)
+
+
+@app.route(route="realtime_history", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def realtime_history(req): return _api("realtime_history", req)
+
+
+# Prediksi real-time terjadwal: tiap 30 menit, Senin-Jumat 08:00-16:30 WIB (01:00-09:30 UTC).
+# Mengambil harga/kurs/berita terbaru (disimpan juga ke Bronze) lalu mencatat prediksi ke riwayat real-time.
+@app.timer_trigger(schedule="0 */30 1-9 * * 1-5", arg_name="timer", run_on_startup=False, use_monitor=False)
+def realtime_snapshot(timer: func.TimerRequest) -> None:
+    from tcba.live import snapshot_realtime
+    try:
+        logging.info("realtime_snapshot %s", snapshot_realtime(lake(), save=True, source="terjadwal"))
+    except Exception:  # noqa: BLE001
+        logging.exception("realtime_snapshot gagal")
 
 
 @app.route(route="predict", methods=["POST"])

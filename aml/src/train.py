@@ -208,10 +208,10 @@ HORIZONS = {1: {"label": "label", "pred_q": "predicted_quarter", "next": "target
 
 
 def run_horizon(df: pd.DataFrame, meta: dict, features: list[str], target: str, horizon: int,
-                test_quarters: int, run_id: str, now: dt.datetime, trigger: str, pool: str = "dinamis") -> dict | None:
+                test_quarters: int, run_id: str, now: dt.datetime, trigger: str, pool: str = "semua") -> dict | None:
     """Pilih model terbaik lewat walk-forward (validasi) -> uji jujur pada kuartal terakhir -> refit -> prediksi.
-    pool='dinamis' (bawaan): hanya model yang memakai data harian, supaya perkiraan ikut bergerak tiap hari.
-    pool='semua': semua kandidat (termasuk proyeksi mekanis yang hanya memakai laporan keuangan)."""
+    pool='semua': semua kandidat (dipakai prediksi kuartalan & tahunan).
+    pool='dinamis': hanya model yang memakai data harian (dipakai prediksi real-time)."""
     h = HORIZONS[horizon]
     if h["label"] not in df:
         return None
@@ -335,8 +335,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--trigger", default="manual")
     ap.add_argument("--test-quarters", type=int, default=12)
-    ap.add_argument("--pool", choices=["dinamis", "semua"], default=os.getenv("TCBA_MODEL_POOL", "dinamis"),
-                    help="dinamis = hanya model yang memakai data harian (bawaan); semua = termasuk proyeksi mekanis")
+
     a = ap.parse_args()
 
     df, meta = load_features(a.features)
@@ -349,8 +348,13 @@ def main() -> None:
 
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     run_id = os.getenv("AZUREML_RUN_ID") or f"local-{now.strftime('%Y%m%dT%H%M%SZ')}"
-    r1 = run_horizon(df, meta, features, target, 1, a.test_quarters, run_id, now, a.trigger, a.pool)
-    r4 = run_horizon(df, meta, features, target, 4, a.test_quarters, run_id, now, a.trigger, a.pool)
+    # 3 prediksi: (1) kuartal depan & (2) tahun depan dipilih dari SEMUA kandidat (paling akurat);
+    # (3) real-time: kuartal depan, hanya kandidat yang memakai data harian sehingga ikut bergerak setiap saat.
+    r1 = run_horizon(df, meta, features, target, 1, a.test_quarters, run_id, now, a.trigger, "semua")
+    r4 = run_horizon(df, meta, features, target, 4, a.test_quarters, run_id, now, a.trigger, "semua")
+    rt = run_horizon(df, meta, features, target, 1, a.test_quarters, run_id, now, a.trigger, "dinamis")
+    if rt:
+        rt["metrics"]["peran"] = "realtime"
 
     # ---- tulis output (horizon 1 di latest/ agar kompatibel; horizon 4 di latest/h4/)
     latest = os.path.join(a.out, "latest")
@@ -359,6 +363,8 @@ def main() -> None:
     write_outputs(r1, latest)
     if r4:
         write_outputs(r4, os.path.join(latest, "h4"))
+    if rt:
+        write_outputs(rt, os.path.join(latest, "realtime"))
     run_dir = os.path.join(a.out, "runs", run_id.replace("/", "_"))
     shutil.copytree(latest, run_dir, dirs_exist_ok=True)
 
@@ -372,7 +378,9 @@ def main() -> None:
                          "baseline_persistence_f1": m1["baselines"]["persistence"]["macro_f1"],
                          "h4_best_model": r4["metrics"]["best_model"] if r4 else None,
                          "h4_test_macro_f1": r4["metrics"]["test"]["macro_f1"] if r4 else None,
-                         "pool": a.pool}])
+                         "realtime_model": rt["metrics"]["best_model"] if rt else None,
+                         "realtime_test_accuracy": rt["metrics"]["test"]["accuracy"] if rt else None,
+                         "realtime_test_macro_f1": rt["metrics"]["test"]["macro_f1"] if rt else None}])
     log = pd.concat([read_table(log_path), row], ignore_index=True) if os.path.exists(log_path) else row
     write_table(log, log_path)
     hist_path = os.path.join(a.out, "history", "predictions_history.parquet")
@@ -383,6 +391,8 @@ def main() -> None:
     print(json.dumps({"run_id": run_id, "best_model": m1["best_model"], "cv_macro_f1": m1["cv_macro_f1"],
                       "test_macro_f1": round(m1["test"]["macro_f1"], 3), "retrain_count": len(log),
                       "h4_test_macro_f1": round(r4["metrics"]["test"]["macro_f1"], 3) if r4 else None,
+                      "realtime": ({"model": rt["metrics"]["best_model"], "test_accuracy": round(rt["metrics"]["test"]["accuracy"], 3),
+                                    "walk_forward_accuracy": rt["metrics"]["walk_forward"]["accuracy"]} if rt else None),
                       "predictions": new_hist[["ticker", "horizon", "predicted_quarter", "prediction"]].to_dict("records")},
                      indent=2, default=str))
 

@@ -71,21 +71,24 @@ make cost      # cek biaya & resource berisiko
 
   Per emiten (walk-forward penuh): TLKM 69%, ISAT 66%, EXCL 59%. Horizon tahun depan (4 kuartal) masih lemah (±38–52%).
 
-## Model v4 — model dinamis (Nov 2026)
-- **Tujuan**: perkiraan ikut bergerak setiap hari bersama data pasar, makro, dan berita, bukan hanya saat laporan
-  keuangan baru terbit.
-- **Seleksi**: `train.py --pool dinamis` (bawaan) hanya memilih model yang memakai >= 1 fitur harian
-  (`ret_q`, `vol_q`, `excess_ret_q`, `usd_idr_chg`, `bi_rate_chg`, `inflation_yoy`, `sent_mean`, `sent_neg_share`, …).
-  Kandidat baru: gabungan fundamental + sinyal pasar (`pasar`, `inti_pasar`, `proyeksi_pasar`) × Logistic Regression,
-  Ridge (regresi→arah), HistGradientBoosting. Seleksi tetap walk-forward tanpa melihat data uji.
-- **Pembanding jujur**: model v3 `proyeksi_mekanis` (laporan keuangan saja) tetap dihitung pada kuartal uji yang sama
-  dan tampil di `metrics.baselines.model_v3` serta grafik tab Akurasi. Model dinamis umumnya lebih rendah akurasinya
-  daripada v3; itu harga dari perkiraan yang bergerak harian. Untuk kembali ke v3: `TCBA_MODEL_POOL=semua` / `--pool semua`.
-- **Perkiraan harian**: setiap `build_gold` (pipeline harian 17:30 WIB) menghitung perkiraan dari data 90 hari terakhir
-  dan menyimpannya di `gold/ml/history/prediksi_harian.parquet`. Saat model baru pertama kali dipakai, 30 hari ke
-  belakang dihitung mundur (ditandai `sumber=hitung_mundur`). Endpoint: `/api/prediksi_harian`.
-- **Dashboard**: Ringkasan dan Prediksi kini memakai perkiraan terkini (`/api/predict_live`), plus grafik
-  "Perkiraan dari hari ke hari". `make gold-now` mengisi riwayat tanpa menunggu jadwal.
+## Model v5 — tiga prediksi: Real-time, Kuartal depan, Tahun depan (Nov 2026)
+| Prediksi | Model | Berubah kapan |
+|---|---|---|
+| **Real-time** (`?model=realtime`) | terbaik di antara kandidat yang memakai data harian (pasar, makro, sentimen) | setiap 5 menit saat dashboard dibuka; dicatat tiap 30 menit jam bursa |
+| **Kuartal depan** | terbaik dari semua kandidat (saat ini proyeksi mekanis v3) | saat laporan keuangan baru + retrain |
+| **Tahun depan** (`?horizon=4`) | terbaik dari semua kandidat, horizon 4 kuartal | saat laporan keuangan baru + retrain |
+
+- **Data langsung**: `predict_live?model=realtime` mengambil harga Yahoo, kurs Frankfurter, dan berita Google News
+  langsung dari sumber (paralel, cache 5 menit `REALTIME_TTL_SECONDS`), digabung dengan riwayat Silver.
+- **Faktor penggerak**: tiap prediksi real-time membawa `faktor` = sumbangan tiap fitur harian ke skor arah
+  (P naik − P turun), dihitung dengan mengganti satu fitur ke nilai tengah data latih.
+- **Berita makro & geopolitik**: `MACRO_NEWS_QUERY` (rupiah, IHSG, suku bunga, perang dagang, geopolitik), dinilai
+  sentimennya dan ditampilkan sebagai konteks. Belum dipakai model karena arsip historisnya belum ada.
+- **Riwayat**: Function timer `realtime_snapshot` (tiap 30 menit, Senin–Jumat 08.00–16.30 WIB) menyimpan respons
+  mentah ke Bronze dan mencatat prediksi ke `gold/ml/history/realtime.parquet`; `build_gold` malam juga mencatat.
+  Saat model real-time baru dipakai, 30 hari ke belakang dihitung mundur. Endpoint `/api/realtime_history`.
+- **Akurasi jujur**: tab Akurasi pada mode Real-time menampilkan model real-time dibanding model v3.
+- Offline/tes: `TCBA_REALTIME_FETCH=0` (pakai Silver saja). `make gold-now`, `make retrain-now`.
 
 ## API untuk dashboard / Power BI (GET, tanpa key)
 | Endpoint | Isi |
@@ -94,7 +97,8 @@ make cost      # cek biaya & resource berisiko
 | `/api/predict_live?ticker=&horizon=&bi_rate=…` | inferensi real-time dari data 90 hari terakhir (+ simulasi what-if) |
 | `/api/evaluation?horizon=` | prediksi yang pernah dibuat vs nilai aktual setelah laporan terbit |
 | `/api/analysis?ratio=roe\|roa\|npm&lag=next\|same&ticker=` | uji korelasi + regresi panel + kontribusi blok pasar/makro/sentimen |
-| `/api/prediksi_harian?days=` | perkiraan kuartal depan dari hari ke hari (model aktif) |
+| `/api/predict_live?model=realtime` | prediksi real-time + faktor penggerak + berita makro/geopolitik |
+| `/api/realtime_history?days=` | riwayat prediksi real-time (alias `/api/prediksi_harian`) |
 | `/api/backtest`, `/api/metrics`, `/api/retrain_log`, `/api/ratios`, `/api/prices` | evaluasi model, riwayat retrain, rasio, harga |
 
 ## Struktur folder

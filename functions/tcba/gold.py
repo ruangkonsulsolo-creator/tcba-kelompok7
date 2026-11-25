@@ -141,13 +141,13 @@ def build_features(lake: Lake) -> dict:
     lake.write_json(G, "features/feature_list.json", meta)
     lab = df["label"].dropna()
     try:                                  # catat perkiraan hari ini; kegagalan tidak boleh menggagalkan Gold
-        from .live import snapshot_daily
-        snap = snapshot_daily(lake)
+        from .live import snapshot_realtime
+        snap = snapshot_realtime(lake, source="harian")
     except Exception as e:  # noqa: BLE001
         snap = {"status": "failed", "reason": str(e)}
     return {"job": "build_gold", "status": "ok", "rows": len(df), "labeled": int(lab.size),
             "label_counts": lab.value_counts().to_dict(),
-            "latest_quarter": df.groupby("ticker")["quarter"].max().to_dict(), "prediksi_harian": snap}
+            "latest_quarter": df.groupby("ticker")["quarter"].max().to_dict(), "prediksi_realtime": snap}
 
 
 def assemble(base: pd.DataFrame, mkt: pd.DataFrame, mac: pd.DataFrame, sen: pd.DataFrame) -> tuple[pd.DataFrame, dict]:

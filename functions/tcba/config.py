@@ -15,6 +15,9 @@ TICKERS = {
              "news_query": '"XL Axiata" OR XLSmart OR EXCL'},
 }
 MARKET_INDEX = {"JKSE": "^JKSE"}          # IHSG sebagai pembanding pasar
+# Berita ekonomi makro & geopolitik (konteks prediksi real-time; belum dipakai melatih model karena belum ada arsipnya)
+MACRO_NEWS_QUERY = os.getenv("MACRO_NEWS_QUERY", '"ekonomi Indonesia" OR geopolitik OR rupiah OR IHSG OR "suku bunga" OR "perang dagang"')
+REALTIME_TTL_SECONDS = int(os.getenv("REALTIME_TTL_SECONDS", "300"))   # data real-time di-cache 5 menit
 
 # Rasio target yang diprediksi arah perubahannya: ROE_TTM, ROA_TTM, atau NPM_TTM.
 TARGET_RATIO = os.getenv("TARGET_RATIO", "roe_ttm")

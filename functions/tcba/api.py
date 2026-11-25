@@ -20,7 +20,9 @@ def horizon_of(q: dict | None) -> int:
 
 
 def ml_dir(q: dict | None) -> str:
-    return ML if horizon_of(q) == 1 else f"{ML}/h4"
+    """?model=realtime -> model real-time; selain itu model kuartal (horizon=1) / tahunan (horizon=4)."""
+    from .live import model_dir, variant_of
+    return model_dir(horizon_of(q), variant_of(q))
 
 
 def _clean(v):
@@ -46,7 +48,8 @@ def _not_ready(what: str):
 
 def health(lake: Lake, _=None):
     return 200, {"status": "ok", "lake_mode": lake.mode, "time_utc": dt.datetime.utcnow().isoformat() + "Z",
-                 "model_ready": lake.exists(G, f"{ML}/predictions.parquet")}
+                 "model_ready": lake.exists(G, f"{ML}/predictions.parquet"),
+                 "realtime_ready": lake.exists(G, f"{ML}/realtime/model.pkl")}
 
 
 def predictions(lake: Lake, q: dict | None = None):
@@ -186,28 +189,29 @@ def predict_live(lake: Lake, q: dict | None = None):
     return _pl(lake, q)
 
 
-def prediksi_harian(lake: Lake, q: dict | None = None):
-    """Perkiraan kuartal depan dari hari ke hari untuk model yang sedang aktif (diisi pipeline harian)."""
+def realtime_history(lake: Lake, q: dict | None = None):
+    """Riwayat prediksi real-time (tiap 30 menit di jam bursa + harian) untuk model real-time yang sedang aktif."""
     from .live import HISTORY
     q = q or {}
     df = lake.read_parquet_or_empty(G, HISTORY)
     if df.empty:
-        return _not_ready("Riwayat prediksi harian")
-    meta = lake.read_json(G, f"{ML}/metrics.json") if lake.exists(G, f"{ML}/metrics.json") else {}
+        return _not_ready("Riwayat prediksi real-time")
+    d = f"{ML}/realtime"
+    meta = lake.read_json(G, f"{d}/metrics.json") if lake.exists(G, f"{d}/metrics.json") else {}
     if meta.get("run_id") and str(meta["run_id"]) in set(df["run_id"].astype(str)) and q.get("semua") != "1":
-        df = df[df["run_id"].astype(str) == str(meta["run_id"])]      # hanya model yang sedang aktif
-    days = int(q.get("days", 120))
-    df["date"] = pd.to_datetime(df["date"])
-    df = df[df["date"] >= df["date"].max() - pd.Timedelta(days=days)]
+        df = df[df["run_id"].astype(str) == str(meta["run_id"])]
+    days = int(q.get("days", 60))
+    t = pd.to_datetime(df["ts"])
+    df = df[t >= t.max() - pd.Timedelta(days=days)]
     if q.get("ticker"):
         df = df[df["ticker"] == q["ticker"].upper()]
-    df["date"] = df["date"].dt.date.astype(str)
     return 200, {"count": len(df), "model": meta.get("best_model"), "run_id": meta.get("run_id"),
-                 "items": records(df.sort_values(["date", "ticker"]))}
+                 "items": records(df.sort_values(["ts", "ticker"]))}
 
 
 ROUTES = {
     "health": health, "predictions": predictions, "backtest": backtest, "retrain_log": retrain_log,
     "metrics": metrics, "ratios": ratios, "prices": prices, "predict_live": predict_live,
-    "evaluation": evaluation, "analysis": analysis, "prediksi_harian": prediksi_harian,
+    "evaluation": evaluation, "analysis": analysis, "realtime_history": realtime_history,
+    "prediksi_harian": realtime_history,
 }

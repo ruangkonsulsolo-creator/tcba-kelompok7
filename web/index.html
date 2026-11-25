@@ -52,7 +52,8 @@
       <div class="horizon">
         <span class="horizon-label" id="hz-label">Perkiraan untuk</span>
         <div class="seg" role="radiogroup" aria-labelledby="hz-label">
-          <button role="radio" aria-checked="true" data-h="1">Kuartal depan</button>
+          <button role="radio" aria-checked="true" data-h="rt">Real-time</button>
+          <button role="radio" aria-checked="false" data-h="1">Kuartal depan</button>
           <button role="radio" aria-checked="false" data-h="4">Tahun depan</button>
         </div>
       </div>
@@ -95,17 +96,33 @@
       </tr></thead><tbody></tbody></table></div>
     </article>
 
-    <article class="panel">
-      <header class="panel-head"><h2>Perkiraan dari hari ke hari</h2><span class="hint" id="daily-info"></span></header>
-      <div class="chart"><canvas id="ch-daily" aria-label="Skor arah tiap emiten dari hari ke hari"></canvas></div>
-      <p class="note">Skor arah = peluang naik − peluang turun. Di atas 0 condong naik, di bawah 0 condong turun. Setiap hari bursa
-        pukul 17:30 WIB sistem menghitung ulang perkiraan dari harga saham, IHSG, kurs, BI-Rate, inflasi, dan berita 90 hari terakhir.
+    <article class="panel rt-only">
+      <header class="panel-head"><h2>Pergerakan prediksi real-time</h2><span class="hint" id="daily-info"></span></header>
+      <div class="chart"><canvas id="ch-daily" aria-label="Skor arah tiap emiten dari waktu ke waktu"></canvas></div>
+      <p class="note">Skor arah = peluang naik − peluang turun (−100 sampai +100). Di atas 0 condong naik, di bawah 0 condong turun.
+        Dicatat otomatis tiap 30 menit pada jam bursa (Senin–Jumat 08.00–16.30 WIB) dan setiap malam setelah data harian diperbarui.
         <span id="daily-backfill"></span></p>
       <div class="table-wrap"><table id="tbl-daily"><thead><tr>
-        <th>Emiten</th><th>Untuk</th><th>Hari ini</th><th class="num">Skor hari ini</th><th class="num">7 hari lalu</th><th class="num">Berubah</th>
-        <th class="num">Return 90 hari</th><th class="num">Sentimen 90 hari</th><th class="num">Kurs 90 hari</th>
+        <th>Emiten</th><th>Untuk</th><th>Sekarang</th><th class="num">Skor sekarang</th><th class="num">Sehari lalu</th><th class="num">Seminggu lalu</th>
+        <th class="num">Return 90 hari</th><th class="num">Sentimen berita</th><th class="num">Kurs 90 hari</th>
       </tr></thead><tbody><tr><td colspan="9" class="muted">Memuat…</td></tr></tbody></table></div>
     </article>
+
+    <div class="grid2 rt-only">
+      <article class="panel">
+        <header class="panel-head"><h2>Kenapa angkanya begini?</h2><span class="hint">sumbangan tiap faktor ke skor arah</span></header>
+        <div class="chart tall"><canvas id="ch-faktor" aria-label="Sumbangan tiap faktor terhadap skor arah"></canvas></div>
+        <p class="note">Batang kanan mendorong ke arah naik, kiri ke arah turun. Dihitung dengan membandingkan kondisi sekarang
+          dengan kondisi normal (nilai tengah data latih) untuk satu faktor setiap kali.</p>
+      </article>
+      <article class="panel">
+        <header class="panel-head"><h2>Berita ekonomi &amp; geopolitik</h2><span class="hint" id="makro-info"></span></header>
+        <div id="makro-sum" class="makro-sum"></div>
+        <ul id="makro-list" class="makro-list"><li class="muted">Memuat…</li></ul>
+        <p class="note">Judul terbaru dari Google News (rupiah, IHSG, suku bunga, perang dagang, geopolitik), dinilai sentimennya.
+          Ditampilkan sebagai konteks; belum dipakai model karena arsip historisnya belum tersedia untuk melatih.</p>
+      </article>
+    </div>
 
     <article class="panel live">
       <header class="panel-head">
