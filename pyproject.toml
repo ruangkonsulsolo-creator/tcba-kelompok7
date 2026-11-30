@@ -1,0 +1,23 @@
+[project]
+name = "tcba-kelompok7"
+version = "0.1.0"
+description = "Local CPU training for quarterly ROE direction prediction"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "joblib==1.4.2",
+    "numpy==1.26.4",
+    "pandas==2.2.3",
+    "pyarrow==17.0.0",
+    "scikit-learn==1.5.2",
+    "threadpoolctl>=3.1",
+]
+
+[project.optional-dependencies]
+news-collector = ["requests>=2.31"]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "pytest>=8",
+]
