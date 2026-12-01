@@ -14,6 +14,7 @@ curl -s -m 120 "https://$HOST/api/sector" | python3 -c "import json,sys; d=json.
 curl -s -m 120 "https://$HOST/api/stream" | python3 -c "import json,sys; d=json.load(sys.stdin); g=d.get('geo_risk',{}); print('stream:', len(d.get('quotes',[])), 'simbol | IRG', g.get('value'), g.get('level'), '| error:', d.get('error'))"
 
 log "3/4 Unggah dashboard baru ke Static Website"
+bash "$ROOT/infra/96_logos.sh" || echo "  ! unduh logo gagal, lanjut tanpa logo"
 TMP="$(mktemp -d)"; cp -r "$ROOT/web/." "$TMP/"
 echo "window.TCBA_API_BASE = \"https://$HOST\";" > "$TMP/config.js"
 az storage blob upload-batch -s "$TMP" -d '$web' --account-name "$SA_WEB" --auth-mode login --overwrite -o none

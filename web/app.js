@@ -2,10 +2,19 @@
 // Membaca API Azure Function: /api/sector (batch: prediksi 6 rasio, skor, akurasi), /api/stream (real-time, cache 5 menit),
 // /api/sector_detail (per emiten). Data stream diperbarui otomatis tiap 60 detik, data batch tiap 5 menit.
 const API = (window.TCBA_API_BASE || "").replace(/\/$/, "") + "/api/";
-const LOGOS = { TLKM: "logo/tlkm.png", ISAT: "logo/isat.png", EXCL: "logo/excl.png", ...(window.TCBA_LOGOS || {}) };
+const LOGOS = window.TCBA_LOGOS || {};          // opsional: override per ticker; default logo/<ticker>.png
 const RK = ["roe", "roa", "npm", "ebitda_m", "opm", "der"];
 const S = { sector: null, stream: null, tab: "ringkasan", seg: "Semua", sort: "composite", emiten: "TLKM", ratio: "roe",
-            picks: ["TLKM", "ISAT", "EXCL"], charts: {}, lastStream: 0, lastSector: 0, timer: null };
+            picks: ["TLKM", "ISAT", "EXCL"], charts: {}, lastStream: 0, lastSector: 0, timer: null, perf: "sektor", lb: "skor" };
+const TITLES = {
+  ringkasan: ["Ringkasan", "Pantau prediksi profitabilitas dan aktivitas pasar 20 emiten telekomunikasi secara langsung."],
+  prediksi: ["Prediksi 6 rasio", "Nilai kuartal berikutnya hasil model Azure ML untuk setiap emiten dan rasio."],
+  leaderboard: ["Leaderboard", "Lima sudut pandang: model, teknikal, volume berita, sentimen, dan skor gabungan."],
+  stream: ["Stream & geopolitik", "Pasar global, komoditas, kurs, dan berita geopolitik yang memengaruhi sektor."],
+  detail: ["Detail emiten", "Riwayat rasio, prediksi, harga saham, dan berita per emiten."],
+  komparasi: ["Komparasi", "Bandingkan profil rasio dan perubahan yang diprediksi antar-emiten."],
+  model: ["Model & akurasi", "Hasil uji maju-bertahap model Azure ML terhadap baseline persistence."],
+};
 const fmt = (v, d = 1) => (v == null || !isFinite(v) ? "–" : Number(v).toLocaleString("id-ID", { minimumFractionDigits: d, maximumFractionDigits: d }));
 const sgn = (v, d = 1) => (v == null || !isFinite(v) ? "–" : (v > 0 ? "+" : "") + fmt(v, d));
 const $ = (s, el = document) => el.querySelector(s);
@@ -21,9 +30,10 @@ async function get(path) {
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 4000); }
 function info(t) { return (S.sector?.universe || []).find(u => u.ticker === t) || { ticker: t, name: t, c: "#6b7a8f", seg: "" }; }
 function logo(t, size = "") {
-  const u = info(t);
-  if (LOGOS[t]) return `<span class="logo ${size}"><img src="${LOGOS[t]}" alt="Logo ${esc(u.name)}"></span>`;
-  return `<span class="logo badge ${size}" style="background:${u.c}" title="${esc(u.name)}">${t}</span>`;
+  const u = info(t); const src = LOGOS[t] || `logo/${t.toLowerCase()}.png`;
+  // bila file logo gagal dimuat, tampilkan lencana ticker berwarna
+  return `<span class="logo ${size}" title="${esc(u.name)}"><img src="${src}" alt="Logo ${esc(u.name)}" loading="lazy"
+    onerror="this.parentNode.classList.add('badge');this.parentNode.style.background='${u.c}';this.replaceWith('${t}')"></span>`;
 }
 function emCell(t) { const u = info(t); return `<div class="em">${logo(t)}<div class="nm"><b>${t}</b><span>${esc(u.name)}</span></div></div>`; }
 function cls(p) { if (!p) return "na"; const good = (p.direction === "naik" && p.good_dir > 0) || (p.direction === "turun" && p.good_dir < 0); return p.direction === "stabil" ? "fl" : good ? "up" : "dn"; }
@@ -33,13 +43,14 @@ const runit = r => (S.sector?.ratios?.[r]?.unit === "x" ? "x" : "%");
 const predOf = (t, r) => (S.sector?.predictions || []).find(p => p.ticker === t && p.ratio === r);
 const scoreOf = t => (S.sector?.scores || []).find(s => s.ticker === t) || {};
 function chart(id, cfg) { if (S.charts[id]) S.charts[id].destroy(); const el = document.getElementById(id); if (!el) return; S.charts[id] = new Chart(el, cfg); return S.charts[id]; }
-Chart.defaults.font.family = "Plus Jakarta Sans"; Chart.defaults.color = "#4a5261"; Chart.defaults.plugins.legend.labels.boxWidth = 12;
+Chart.defaults.font.family = "Inter"; Chart.defaults.color = "#6b7280"; Chart.defaults.borderColor = "#eef0f3"; Chart.defaults.plugins.legend.labels.boxWidth = 12;
 
 // ------------------------------------------------------------------ status & refresh
 function setLive(ok, txt, sub) { $("#live-dot").className = "dot " + (ok ? "on" : "err"); $("#live-t").textContent = txt; $("#live-s").textContent = sub || ""; }
 async function loadSector(force) {
   if (!force && S.sector && Date.now() - S.lastSector < 300000) return;
   S.sector = await get("sector"); S.lastSector = Date.now();
+  $("#em-list").innerHTML = (S.sector.universe || []).map(u => `<option value="${u.ticker} · ${esc(u.name)}">`).join("");
 }
 async function loadStream() { S.stream = await get("stream"); S.lastStream = Date.now(); }
 async function refresh(force = false) {
@@ -63,7 +74,7 @@ function renderTape() {
   const items = [...q].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group)).map(x => {
     const c = x.chg_1d; const em = x.group === "Emiten";
     const name = em ? x.symbol.replace(".JK", "") : x.name;
-    return `<span class="tk ${em ? "e" : ""}"><b>${esc(name)}</b><span class="v">${fmt(x.last, x.last > 1000 ? 0 : 2)}</span><span class="${c >= 0 ? "u" : "d"}">${c == null ? "" : (c >= 0 ? "▲" : "▼") + fmt(Math.abs(c), 2) + "%"}</span></span>`;
+    return `<span class="tk">${em ? logo(name, "xs") : ""}<b>${esc(name)}</b><span class="v">${fmt(x.last, x.last > 1000 ? 0 : 2)}</span><span class="${c >= 0 ? "u" : "d"}">${c == null ? "" : (c >= 0 ? "+" : "−") + fmt(Math.abs(c), 2) + "%"}</span></span>`;
   }).join("");
   $("#tape").innerHTML = items + items;
 }
@@ -107,11 +118,78 @@ function renderRingkasan() {
   }).join("");
   // top5
   const sc = sec?.scores || []; const mx = Math.max(...sc.map(s => Math.abs(s.composite || 0)), 1);
-  $("#top5").innerHTML = sc.slice(0, 5).map((s, i) => `<li><span class="n">${i + 1}</span>${emCell(s.ticker)}<div class="meter"><i style="width:${50 + 50 * (s.composite || 0) / mx}%;background:${info(s.ticker).c}"></i></div></li>`).join("");
+  if ($("#top5")) $("#top5").innerHTML = sc.slice(0, 5).map((s, i) => `<li><span class="n">${i + 1}</span>${emCell(s.ticker)}<div class="meter"><i style="width:${50 + 50 * (s.composite || 0) / mx}%;background:${info(s.ticker).c}"></i></div></li>`).join("");
+  renderPerf(); renderWatch(); renderLb(); renderMarket();
   // tekanan segmen
   const sp = st?.segment_pressure || [];
   chart("c-seg", { type: "bar", data: { labels: sp.map(d => d.segmen), datasets: [{ data: sp.map(d => d.tekanan), backgroundColor: sp.map(d => d.tekanan >= 0 ? "#27b36a" : "#e0483e"), borderRadius: 6 }] },
     options: { indexAxis: "y", maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { min: -100, max: 100, grid: { color: "#eef1f6" } }, y: { grid: { display: false } } } } });
+}
+
+// ------------------------------------------------------------------ widget ringkasan (gaya dashboard pasar)
+const emQ = () => (S.stream?.quotes || []).filter(q => q.group === "Emiten");
+const qOf = t => emQ().find(q => q.symbol === t + ".JK");
+function chg(v, d = 2) { return v == null ? '<span class="muted">–</span>' : `<span class="${v >= 0 ? "up-t" : "dn-t"}">${v >= 0 ? "↑" : "↓"} ${fmt(Math.abs(v), d)}%</span>`; }
+function renderPerf() {
+  const st = S.stream; if (!st) return;
+  let labels = [], data = [], val = "–", sub = "", lab = "";
+  if (S.perf === "irg") {
+    const ih = st.irg_history || []; const g = st.geo_risk || {};
+    labels = ih.map(p => new Date(p.t).toLocaleString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }));
+    data = ih.map(p => p.value); lab = "Indeks Risiko Geopolitik · snapshot 30 menit";
+    val = fmt(g.value, 1); const d0 = data.length > 1 ? data[data.length - 1] - data[0] : null;
+    sub = `${g.level || ""}${d0 == null ? "" : ` · ${d0 >= 0 ? "naik" : "turun"} ${fmt(Math.abs(d0), 1)} poin sejak ${labels[0]}`}`;
+  } else {
+    // indeks sama-bobot 20 saham telko: tiap seri dinormalisasi = 100 di titik awal
+    const ser = emQ().map(q => q.spark || []).filter(a => a.length > 5); const n = Math.min(...ser.map(a => a.length));
+    if (ser.length && isFinite(n)) {
+      data = Array.from({ length: n }, (_, i) => ser.reduce((acc, a) => acc + a[a.length - n + i] / a[a.length - n] * 100, 0) / ser.length);
+      labels = data.map((_, i) => i === n - 1 ? "kini" : `${Math.round((n - 1 - i) / 2)} jam`);
+    }
+    const jam = isFinite(n) ? Math.round((n - 1) / 2) : 0;
+    lab = `Indeks saham telko sama-bobot · ${ser.length} emiten · ${jam} jam perdagangan terakhir`;
+    const last = data[data.length - 1]; val = last ? fmt(last, 2) : "–";
+    sub = last ? `${last >= 100 ? "↑" : "↓"} ${fmt(Math.abs(last - 100), 2)}% vs ${jam} jam perdagangan lalu` : "";
+  }
+  $("#perf-l").textContent = lab; $("#perf-v").textContent = val; $("#perf-c").innerHTML = sub;
+  const col = S.perf === "irg" ? "#dc2626" : "#4f46e5";
+  chart("c-perf", { type: "line", data: { labels, datasets: [{ data, borderColor: col, borderWidth: 2, tension: .35, pointRadius: 0, fill: true,
+    backgroundColor: c => { const g = c.chart.ctx.createLinearGradient(0, 0, 0, 300); g.addColorStop(0, col + "33"); g.addColorStop(1, col + "00"); return g; } }] },
+    options: { maintainAspectRatio: false, interaction: { mode: "index", intersect: false }, plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8 } }, y: { grid: { color: "#f0f1f4" }, border: { display: false } } } } });
+}
+function renderWatch() {
+  const uni = S.sector?.universe || []; const sc = S.sector?.scores || [];
+  const hl = uni.filter(u => u.hl).map(u => u.ticker);
+  const extra = sc.map(s => s.ticker).filter(t => !hl.includes(t)).slice(0, 3);
+  $("#watch").innerHTML = [...hl, ...extra].map(t => {
+    const q = qOf(t) || {}; const s = scoreOf(t);
+    return `<li data-t="${t}">${emCell(t)}<div><div class="pv">${fmt(q.last ?? s.close, 0)}</div><div class="pc">${chg(q.chg_1d)}</div></div></li>`;
+  }).join("");
+}
+function renderLb() {
+  const sc = [...(S.sector?.scores || [])];
+  const key = { skor: s => s.composite, naik: s => s.model_score, turun: s => -(s.model_score ?? 0) }[S.lb];
+  const rows = sc.filter(s => (S.lb === "skor" ? s.composite : s.model_score) != null).sort((a, b) => key(b) - key(a)).slice(0, 6);
+  document.querySelectorAll("#lb-mode button").forEach(b => b.classList.toggle("on", b.dataset.lb === S.lb));
+  $("#lb-list").innerHTML = rows.map(s => {
+    const p = predOf(s.ticker, "roe"); const c = cls(p);
+    const v = S.lb === "skor" ? s.composite : s.model_score;
+    return `<li data-t="${s.ticker}">${emCell(s.ticker)}<div class="r"><b>${fmt(v, 2)}</b>
+      <span class="pill ${c}">${p ? `ROE ${ARW[p.direction]} ${fmt(p.predicted, 1)}%` : "tanpa laporan"}</span></div></li>`;
+  }).join("") || '<p class="empty">Belum ada data</p>';
+}
+function renderMarket() {
+  const uni = S.sector?.universe || [];
+  const rows = [...uni].sort((a, b) => (scoreOf(a.ticker).rank ?? 99) - (scoreOf(b.ticker).rank ?? 99));
+  const head = `<tr><th>Emiten</th><th>Tren 5 hari</th><th class="r">Harga</th><th class="r">1 hari</th><th class="r">5 hari</th><th>Prediksi ROE</th><th class="r">Skor</th><th class="r">Peringkat</th></tr>`;
+  $("#t-market").innerHTML = `<thead>${head}</thead><tbody>${rows.map(u => {
+    const t = u.ticker, q = qOf(t) || {}, s = scoreOf(t), p = predOf(t, "roe");
+    return `<tr data-t="${t}"><td>${emCell(t)}</td><td>${spark(q.spark, (q.chg_5d || 0) >= 0, 96, 30, true)}</td>
+      <td class="r"><b>${fmt(q.last ?? s.close, 0)}</b></td><td class="r">${chg(q.chg_1d)}</td><td class="r">${chg(q.chg_5d)}</td>
+      <td>${p ? `<span class="pill ${cls(p)}" title="dari ${fmt(p.current, 1)}% kuartal terakhir">${ARW[p.direction]} ${fmt(p.predicted, 1)}%</span>` : '<span class="pill na">tanpa laporan</span>'}</td>
+      <td class="r">${fmt(s.composite, 2)}</td><td class="r"><b>#${s.rank ?? "–"}</b></td></tr>`;
+  }).join("")}</tbody>`;
 }
 
 // ------------------------------------------------------------------ PREDIKSI
@@ -157,11 +235,13 @@ function renderBoards() {
 }
 
 // ------------------------------------------------------------------ STREAM
-function spark(points, up) {
+function spark(points, up, W = 84, H = 26, area = false) {
   if (!points || points.length < 2) return "";
-  const lo = Math.min(...points), hi = Math.max(...points), W = 84, H = 26;
-  const d = points.map((p, i) => `${(i / (points.length - 1)) * W},${H - 2 - ((p - lo) / ((hi - lo) || 1)) * (H - 4)}`).join(" ");
-  return `<svg viewBox="0 0 ${W} ${H}"><polyline fill="none" stroke="${up ? "#0b8a47" : "#d1352b"}" stroke-width="1.6" points="${d}"/></svg>`;
+  const lo = Math.min(...points), hi = Math.max(...points); const col = up ? "#16a34a" : "#dc2626";
+  const pts = points.map((p, i) => [(i / (points.length - 1)) * W, H - 2 - ((p - lo) / ((hi - lo) || 1)) * (H - 4)]);
+  const d = pts.map(p => p.join(",")).join(" ");
+  const fill = area ? `<polygon points="0,${H} ${d} ${W},${H}" fill="${col}" fill-opacity=".12" stroke="none"/>` : "";
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${fill}<polyline fill="none" stroke="${col}" stroke-width="1.6" points="${d}"/></svg>`;
 }
 function renderStream() {
   const st = S.stream; if (!st) return;
@@ -283,6 +363,7 @@ function renderAll() {
 }
 function go(tab) {
   S.tab = tab;
+  const [ti, sub] = TITLES[tab] || TITLES.ringkasan; $("#page-title").textContent = ti; $("#page-sub").textContent = sub; window.scrollTo(0, 0);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + tab));
   history.replaceState(null, "", "#" + tab); renderAll();
@@ -291,13 +372,21 @@ document.addEventListener("click", e => {
   const b = e.target.closest("[data-tab]"); if (b) return go(b.dataset.tab);
   const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); return go(g.dataset.go); }
   const s = e.target.closest("[data-seg]"); if (s) { S.seg = s.dataset.seg; return renderPrediksi(); }
-  const r = e.target.closest("tr[data-t]"); if (r) { S.emiten = r.dataset.t; return go("detail"); }
+  const r = e.target.closest("tr[data-t], li[data-t]"); if (r) { S.emiten = r.dataset.t; return go("detail"); }
+  const pm = e.target.closest("[data-perf]"); if (pm) { S.perf = pm.dataset.perf; document.querySelectorAll("#perf-mode button").forEach(b => b.classList.toggle("on", b === pm)); return renderPerf(); }
+  const lm = e.target.closest("[data-lb]"); if (lm) { S.lb = lm.dataset.lb; return renderLb(); }
   const p = e.target.closest("[data-pick]"); if (p) { const t = p.dataset.pick; S.picks = S.picks.includes(t) ? S.picks.filter(x => x !== t) : [...S.picks, t].slice(-5); return renderKomparasi(); }
 });
 $("#sort-pred").addEventListener("change", e => { S.sort = e.target.value; renderPrediksi(); });
 $("#sel-emiten").addEventListener("change", e => { S.emiten = e.target.value; renderDetail(); });
 $("#sel-ratio").addEventListener("change", e => { S.ratio = e.target.value; renderDetail(); });
 $("#auto").addEventListener("change", schedule);
+$("#search").addEventListener("change", e => {
+  const v = e.target.value.trim().toUpperCase().split(" ")[0]; const u = (S.sector?.universe || []).find(x => x.ticker === v || x.name.toUpperCase().includes(v));
+  if (u) { S.emiten = u.ticker; e.target.value = ""; go("detail"); } else toast("Emiten tidak ditemukan: " + e.target.value);
+});
+function tick() { $("#clock").textContent = new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " WIB"; }
+setInterval(tick, 1000); tick();
 window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== S.tab && document.getElementById("tab-" + h)) go(h); });
 const start = (location.hash || "").slice(1);
 if (start && document.getElementById("tab-" + start)) go(start);

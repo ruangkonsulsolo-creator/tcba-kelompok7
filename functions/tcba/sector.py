@@ -10,7 +10,7 @@ Alur (sama dengan pipeline utama: Bronze -> Silver -> Gold -> Azure ML -> API ->
     -> Azure ML job train_sector.py -> gold/sector/ml/{predictions,backtest,metrics,model}
   STREAM (real-time):
     timer `sector_stream_snapshot` tiap 30 menit di jam bursa (08.15-16.45 WIB, Senin-Jumat):
-      Yahoo spark intrahari 54 simbol -> bronze/sector/intraday/date=<tgl>/<HHMM>_<i>.json
+      Yahoo spark intrahari 53 simbol (33 global + 20 emiten) -> bronze/sector/intraday/date=<tgl>/<HHMM>_<i>.json
       -> silver/sector/stream_intraday/date=<tgl>.parquet  (satu baris per simbol per snapshot)
       -> gold/sector/irg_history.parquet                    (riwayat Indeks Risiko Geopolitik)
     endpoint `stream` (cache 5 menit) memakai data langsung untuk dashboard + riwayat IRG dari Gold

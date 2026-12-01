@@ -7,48 +7,68 @@
   <meta name="description" content="Dashboard dinamis prediksi 6 rasio profitabilitas 20 emiten telekomunikasi Indonesia dari laporan keuangan (batch) dan data stream global, geopolitik, serta berita (real-time).">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-    <div>
-      <p class="brand-name">TeleProfit Radar</p>
-      <p class="brand-sub">20 emiten telekomunikasi · 6 rasio profitabilitas · batch + stream</p>
-    </div>
+<aside class="side" aria-label="Navigasi">
+  <a class="wordmark" href="#ringkasan" data-go="ringkasan">TeleProfit <em>Radar</em></a>
+  <p class="side-h">MENU UTAMA</p>
+  <nav id="tabs" class="nav">
+    <button data-tab="ringkasan" class="on"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z"/></svg>Ringkasan</button>
+    <button data-tab="prediksi"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16M9 5v14"/></svg>Prediksi 6 rasio</button>
+    <button data-tab="leaderboard"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>Leaderboard</button>
+    <button data-tab="stream"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/></svg>Stream &amp; geopolitik</button>
+    <button data-tab="detail"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>Detail emiten</button>
+    <button data-tab="komparasi"><svg viewBox="0 0 24 24"><path d="M4 6h7v12H4zM13 6h7v12h-7z"/></svg>Komparasi</button>
+    <button data-tab="model"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Model &amp; akurasi</button>
+  </nav>
+  <p class="side-h">LAINNYA</p>
+  <nav class="nav">
+    <a href="klasik.html"><svg viewBox="0 0 24 24"><path d="M5 19V9l7-5 7 5v10z"/></svg>Model v3 · 3 emiten</a>
+  </nav>
+  <div class="side-card">
+    <p class="side-card-h">Status pipeline</p>
+    <div class="live"><span class="dot" id="live-dot"></span><div><p class="live-t" id="live-t">Menghubungkan…</p><p class="live-s" id="live-s">–</p></div></div>
+    <label class="switch" title="Perbarui otomatis tiap 60 detik"><input type="checkbox" id="auto" checked><span></span> Perbarui otomatis tiap 60 detik</label>
   </div>
-  <div class="live">
-    <span class="dot" id="live-dot"></span>
-    <div>
-      <p class="live-t" id="live-t">Menghubungkan…</p>
-      <p class="live-s" id="live-s">–</p>
-    </div>
-    <label class="switch" title="Perbarui otomatis tiap 60 detik">
-      <input type="checkbox" id="auto" checked><span></span> Auto
-    </label>
+</aside>
+
+<div class="shell">
+<header class="topbar">
+  <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+    <input id="search" list="em-list" placeholder="Cari emiten (mis. TLKM, Mitratel)…" autocomplete="off"><datalist id="em-list"></datalist></label>
+  <div class="top-r">
+    <span class="pill-live"><span class="dot on"></span>Data live · Azure</span>
+    <span class="clock" id="clock">–</span>
   </div>
 </header>
 
-<div class="tape" aria-label="Harga terkini"><div class="tape-in" id="tape"></div></div>
-
-<nav class="tabs" role="tablist" id="tabs">
-  <button data-tab="ringkasan" class="on">Ringkasan</button>
-  <button data-tab="prediksi">Prediksi 6 rasio</button>
-  <button data-tab="leaderboard">Leaderboard</button>
-  <button data-tab="stream">Stream &amp; geopolitik</button>
-  <button data-tab="detail">Detail emiten</button>
-  <button data-tab="komparasi">Komparasi</button>
-  <button data-tab="model">Model &amp; akurasi</button>
-  <a class="tab-link" href="klasik.html">Model v3 (3 emiten, 10 tahun) ↗</a>
-</nav>
-
+<div class="page-h">
+  <h1 id="page-title">Ringkasan</h1>
+  <p id="page-sub">Pantau prediksi profitabilitas dan aktivitas pasar 20 emiten telekomunikasi.</p>
+</div>
 <main>
 <!-- ============================ RINGKASAN -->
 <section id="tab-ringkasan" class="tab on">
+  <div class="card strip"><div class="tape"><div class="tape-in" id="tape"></div></div></div>
+
+  <div class="row-main">
+    <article class="card perf">
+      <div class="perf-h">
+        <div><p class="perf-l" id="perf-l">Kinerja saham telko</p><p class="perf-v" id="perf-v">–</p><p class="perf-c" id="perf-c">–</p></div>
+        <div class="seg" id="perf-mode"><button data-perf="sektor" class="on">Saham sektor</button><button data-perf="irg">Risiko geopolitik</button></div>
+      </div>
+      <div class="chart h300"><canvas id="c-perf"></canvas></div>
+    </article>
+    <article class="card watch">
+      <div class="card-h"><h3>Daftar pantau</h3><a href="#" data-go="komparasi" class="lnk">Bandingkan</a></div>
+      <ul class="wl" id="watch"></ul>
+    </article>
+  </div>
+
   <div class="kpis">
     <article class="card kpi gauge-card">
       <h3>Indeks Risiko Geopolitik <span class="tip" data-tip="0–100. Separuh dari berita 48 jam terakhir (dibobot kata perang/konflik), separuh dari pasar: VIX, minyak, emas, ETF pertahanan, dolar.">?</span></h3>
@@ -60,21 +80,26 @@
     <article class="card kpi"><h3>Model Azure ML</h3><p class="big sm" id="k-model">–</p><p class="muted" id="k-model-s">–</p></article>
   </div>
 
+  <div class="row-2">
+    <article class="card lb">
+      <div class="card-h"><h3>Peluang profit</h3><a href="#" data-go="leaderboard" class="lnk">Semua</a></div>
+      <div class="seg full" id="lb-mode"><button data-lb="skor" class="on">Skor gabungan</button><button data-lb="naik">Membaik</button><button data-lb="turun">Memburuk</button></div>
+      <ul class="lbl" id="lb-list"></ul>
+    </article>
+    <article class="card market">
+      <div class="card-h"><h3>Ikhtisar pasar emiten</h3><a href="#" data-go="prediksi" class="btn-o">Lihat semua <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg></a></div>
+      <div class="tablewrap flat"><table class="mkt" id="t-market"></table></div>
+    </article>
+  </div>
+
   <h2 class="sec">Sorotan: tiga operator utama</h2>
   <div class="hl" id="hl"></div>
 
-  <div class="grid2">
-    <article class="card">
-      <h3>5 teratas peluang profit naik <span class="muted">(skor gabungan)</span></h3>
-      <ol class="mini-board" id="top5"></ol>
-      <p class="foot">Skor = 50% prediksi model · 20% teknikal · 15% sentimen berita · 15% tekanan stream. <a href="#" data-go="leaderboard">Lihat semua →</a></p>
-    </article>
-    <article class="card">
-      <h3>Tekanan data stream ke profitabilitas per segmen</h3>
-      <div class="chart h260"><canvas id="c-seg"></canvas></div>
-      <p class="foot">Positif = kondisi global mendukung laba segmen; negatif = menekan (mis. minyak & rupiah melemah).</p>
-    </article>
-  </div>
+  <article class="card">
+    <h3>Tekanan data stream ke profitabilitas per segmen</h3>
+    <div class="chart h260"><canvas id="c-seg"></canvas></div>
+    <p class="foot">Positif = kondisi global mendukung laba segmen; negatif = menekan (mis. minyak &amp; rupiah melemah).</p>
+  </article>
 </section>
 
 <!-- ============================ PREDIKSI -->
@@ -173,14 +198,14 @@
   <article class="card">
     <h3>Alur data &amp; model</h3>
     <ol class="flow">
-      <li><b>Sumber</b> Yahoo Finance (laporan kuartalan, harga, 34 simbol global), Google News RSS (emiten &amp; 10 topik geopolitik)</li>
-      <li><b>Ingest</b> Azure Function <code>sector_ingest</code> (timer hari kerja 18.15 WIB) → ADLS Gen2 Bronze (data mentah)</li>
+      <li><b>Sumber</b> Yahoo Finance (laporan kuartalan, harga, 33 simbol global), Google News RSS (emiten &amp; 10 topik geopolitik)</li>
+      <li><b>Ingest</b> Azure Function <code>sector_ingest</code> (dipicu Data Factory, hari kerja 18.15 WIB) dan <code>sector_stream_snapshot</code> (tiap 30 menit di jam bursa) → ADLS Gen2 Bronze</li>
       <li><b>Silver</b> Parquet bersih: fundamental, harga harian, stream harian, berita + sentimen + skor perang</li>
       <li><b>Gold</b> fitur kuartalan: 6 rasio, perubahan, jarak ke rata-rata, return &amp; volatilitas, fitur stream global</li>
       <li><b>Training</b> Azure ML command job <code>train_sector.py</code> (cluster 0–1 node): persistence vs mean-revert vs Ridge panel</li>
-      <li><b>Evaluasi</b> uji maju-bertahap, pilih MAE terkecil per rasio, simpan model + riwayat prediksi</li>
+      <li><b>Evaluasi</b> uji maju-bertahap, pilih MAE terkecil per rasio, simpan model + riwayat prediksi; retrain Sabtu &amp; saat laporan baru (Data Factory)</li>
       <li><b>Serving</b> Azure Function API: <code>/api/sector</code>, <code>/api/stream</code> (cache 5 menit), <code>/api/sector_detail</code></li>
-      <li><b>Visualisasi</b> dashboard ini (Azure Static Website), retrain otomatis saat kuartal baru &amp; tiap Sabtu</li>
+      <li><b>Visualisasi</b> dashboard dinamis ini: HTML/JS di-hosting di Azure Storage, data diambil live dari API tiap 60 detik</li>
     </ol>
   </article>
 </section>
@@ -189,6 +214,7 @@
 <footer class="foot-page">
   <p>TCBA Kelompok 7 · Data: Yahoo Finance, Google News · Bukan rekomendasi investasi. Prediksi memakai histori laporan kuartalan yang masih pendek (±5 kuartal per emiten dari sumber otomatis), jadi baca bersama rentang ketidakpastiannya.</p>
 </footer>
+</div>
 <div id="toast" class="toast" hidden></div>
 <script src="app.js"></script>
 </body>
