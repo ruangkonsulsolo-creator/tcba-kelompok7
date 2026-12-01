@@ -42,3 +42,37 @@ def test_snapshot_stream(tmp_path):
     sector._MEM.clear()
     st, s = api.ROUTES["stream"](lk, {})
     assert st == 200 and len(s["irg_history"]) == 2
+
+
+def test_outlier_batas_dari_data_latih_saja():
+    """Kuartal uji tidak boleh ikut menentukan batas outlier, dan data uji tidak boleh disaring."""
+    import numpy as np
+    import pandas as pd
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aml", "src"))
+    import train_sector as T
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for qi, q in enumerate(["2025Q1", "2025Q2", "2025Q3", "2025Q4", "2026Q1"]):
+        for k in range(10):
+            v = float(rng.normal(10, 2))
+            rows.append({"ticker": f"E{k}", "quarter": q, "roe": v, "roe_next": v + float(rng.normal(0, 1))})
+    latih = pd.DataFrame(rows)
+    uji_ekstrem = pd.DataFrame([{"ticker": "E0", "quarter": "2026Q2", "roe": 500.0, "roe_next": 480.0}])
+
+    # batas dari data latih: nilai 500 jauh di luar -> akan terbuang bila disaring dengan batas latih
+    assert len(T.trim_outliers(latih, uji_ekstrem, "roe")) == 0
+    # batas latih tidak berubah oleh data uji (fungsi hanya membaca `ref`)
+    a = T.trim_outliers(latih, latih, "roe")
+    b = T.trim_outliers(latih, pd.concat([latih, uji_ekstrem]), "roe")
+    assert len(a) == len(b)
+
+    # train_ratio: baris uji ekstrem tetap dievaluasi (n uji = 11, tidak tersaring)
+    feat = pd.concat([latih, uji_ekstrem.assign(roe=40.0, roe_next=38.0)] +
+                     [latih[latih.quarter == "2026Q1"].assign(quarter="2026Q2")], ignore_index=True)
+    feat["roe_chg1"] = 0.0
+    feat["roe_gap"] = 0.0
+    res = T.train_ratio(feat, "roe")
+    assert res["test_quarter"] == "2026Q2"
+    assert res["eval"]["persistence"]["n"] == 11
