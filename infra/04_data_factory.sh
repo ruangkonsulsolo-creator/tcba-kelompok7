@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Langkah 4 — Azure Data Factory: linked service, dataset, 3 pipeline, 3 trigger (jalan otomatis).
+# Langkah 4 — Azure Data Factory: linked service, dataset, 5 pipeline, 6 trigger (jalan otomatis; termasuk modul sektor).
 # Biaya: ~USD 1–2/bulan (orkestrasi + Copy activity DIU=2). TIDAK memakai Data Flow (mahal).
 source "$(dirname "$0")/_common.sh"
 ext datafactory
@@ -38,11 +38,11 @@ for n in ds_lake_csv ds_lake_parquet; do
   az datafactory dataset create -g "$RG" --factory-name "$ADF" -n "$n" --properties "@$BUILD/dataset__$n.json" -o none && ok "$n"
 done
 log "Pipelines"
-for n in pl_daily_ingest pl_manual_to_parquet pl_weekly_retrain; do
+for n in pl_daily_ingest pl_manual_to_parquet pl_weekly_retrain pl_sector_daily pl_sector_retrain; do
   az datafactory pipeline create -g "$RG" --factory-name "$ADF" -n "$n" --pipeline "@$BUILD/pipeline__$n.json" -o none && ok "$n"
 done
 log "Triggers"
-for n in tr_daily_weekdays tr_weekly_retrain tr_new_manual_file; do
+for n in tr_daily_weekdays tr_weekly_retrain tr_new_manual_file tr_sector_daily tr_sector_weekly tr_sector_new_report; do
   az datafactory trigger stop -g "$RG" --factory-name "$ADF" -n "$n" -o none 2>/dev/null || true
   az datafactory trigger create -g "$RG" --factory-name "$ADF" -n "$n" --properties "@$BUILD/trigger__$n.json" -o none
   az datafactory trigger start -g "$RG" --factory-name "$ADF" -n "$n" -o none && ok "$n aktif"
