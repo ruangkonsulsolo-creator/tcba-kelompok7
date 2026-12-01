@@ -1,0 +1,34 @@
+{
+  "type": "ScheduleTrigger",
+  "description": "Sabtu 08:00 WIB: retrain model sektor di Azure ML",
+  "typeProperties": {
+    "recurrence": {
+      "frequency": "Week",
+      "interval": 1,
+      "startTime": "__START__",
+      "timeZone": "SE Asia Standard Time",
+      "schedule": {
+        "weekDays": [
+          "Saturday"
+        ],
+        "hours": [
+          8
+        ],
+        "minutes": [
+          0
+        ]
+      }
+    }
+  },
+  "pipelines": [
+    {
+      "pipelineReference": {
+        "referenceName": "pl_sector_retrain",
+        "type": "PipelineReference"
+      },
+      "parameters": {
+        "trigger": "mingguan"
+      }
+    }
+  ]
+}

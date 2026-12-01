@@ -30,8 +30,10 @@ cost:         ; bash infra/90_cost_guard.sh
 pause:        ; bash infra/91_pause_all.sh
 gold-now:     ; bash infra/92_build_gold_now.sh   ## Silver -> Gold + catat perkiraan hari ini sekarang
 retrain-now:  ; bash infra/93_retrain_now.sh     ## retrain Azure ML lewat Function (tanpa job_train.yml)
+sector:       ; bash infra/94_sector.sh          ## modul sektor: ingest 20 emiten + retrain AML + unggah dashboard
+sector-adf:   ; bash infra/95_sector_adf.sh      ## modul sektor di Data Factory: pipeline + trigger jadwal/event, uji jalan
 
 retrain:          ## retrain manual di Azure ML
 	. config/project.env; . config/.state.env; az ml job create -f aml/job_train.yml -g $$RG -w mlw-$$PREFIX-$$SUFFIX --set inputs.trigger=manual
 
-.PHONY: setup local serve test clean-local azure-check azure-core azure-kv azure-func azure-adf azure-aml azure-web azure-team deploy-func cost pause gold-now retrain-now retrain
+.PHONY: setup local serve test clean-local azure-check azure-core azure-kv azure-func azure-adf azure-aml azure-web azure-team deploy-func cost pause gold-now retrain-now retrain sector sector-adf

@@ -209,7 +209,16 @@ def realtime_history(lake: Lake, q: dict | None = None):
                  "items": records(df.sort_values(["ts", "ticker"]))}
 
 
+def _sector(name):
+    def h(lake: Lake, q: dict | None = None):
+        from . import sector
+        return getattr(sector, name)(lake, q or {})
+    return h
+
+
 ROUTES = {
+    "sector": _sector("overview"), "sector_detail": _sector("detail"), "stream": _sector("stream"),
+    "sector_accuracy": _sector("accuracy"),
     "health": health, "predictions": predictions, "backtest": backtest, "retrain_log": retrain_log,
     "metrics": metrics, "ratios": ratios, "prices": prices, "predict_live": predict_live,
     "evaluation": evaluation, "analysis": analysis, "realtime_history": realtime_history,

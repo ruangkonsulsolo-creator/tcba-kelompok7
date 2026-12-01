@@ -93,6 +93,48 @@ def ml_retrain(req: func.HttpRequest) -> func.HttpResponse:
     return _run("ml_retrain", lambda: retrain.submit(trigger))
 
 
+@app.route(route="sector_ingest", methods=["POST"])
+def sector_ingest(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    b = _body(req)
+    def job():
+        out = sector.ingest(lake(), years=str(b.get("range", "2y")))
+        if b.get("retrain") or out.get("new_quarters"):
+            try:
+                out["retrain"] = sector.submit_retrain("laporan_baru" if out.get("new_quarters") else "manual")
+            except Exception as e:  # noqa: BLE001
+                out["retrain"] = {"status": "failed", "error": str(e)}
+        return out
+    return _run("sector_ingest", job)
+
+
+@app.route(route="sector_retrain", methods=["POST"])
+def sector_retrain(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    trigger = re.sub(r"[^a-zA-Z0-9_]", "", str(_body(req).get("trigger", "manual")))[:40] or "manual"
+    return _run("sector_retrain", lambda: sector.submit_retrain(trigger))
+
+
+@app.route(route="sector_snapshot", methods=["POST"])
+def sector_snapshot(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    return _run("sector_snapshot", lambda: sector.snapshot_stream(lake()))
+
+
+# Modul sektor — pembagian penjadwalan:
+#   * Data Factory (adf/pipeline/pl_sector_*.json) mengorkestrasi batch: ingest harian 18:15 WIB,
+#     retrain mingguan Sabtu 08:00 WIB, dan ingest+retrain saat file laporan baru diunggah ke bronze/manual/fundamentals/.
+#   * Timer di bawah ini mengambil snapshot pasar real-time tiap 30 menit pada jam bursa
+#     (08:15–16:45 WIB = 01:15–09:45 UTC, Senin–Jumat; selang 15 menit dari realtime_snapshot agar tidak bentrok batas Yahoo) ke Bronze/Silver/Gold.
+@app.timer_trigger(schedule="0 15,45 1-9 * * 1-5", arg_name="timer", run_on_startup=False, use_monitor=False)
+def sector_stream_snapshot(timer: func.TimerRequest) -> None:
+    from tcba import sector
+    try:
+        logging.info("sector_stream_snapshot %s", json.dumps(sector.snapshot_stream(lake()), default=str))
+    except Exception:  # noqa: BLE001
+        logging.exception("sector_stream_snapshot gagal")
+
+
 # ----------------------------------------------------------------------------- API dashboard (publik, read-only)
 def _api(name: str, req: func.HttpRequest) -> func.HttpResponse:
     try:
@@ -141,6 +183,22 @@ def evaluation(req): return _api("evaluation", req)
 
 @app.route(route="analysis", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
 def analysis(req): return _api("analysis", req)
+
+
+@app.route(route="sector", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def sector_api(req): return _api("sector", req)
+
+
+@app.route(route="sector_detail", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def sector_detail(req): return _api("sector_detail", req)
+
+
+@app.route(route="sector_accuracy", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def sector_accuracy(req): return _api("sector_accuracy", req)
+
+
+@app.route(route="stream", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def stream_api(req): return _api("stream", req)
 
 
 @app.route(route="prediksi_harian", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)

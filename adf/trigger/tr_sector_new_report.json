@@ -1,0 +1,23 @@
+{
+  "type": "BlobEventsTrigger",
+  "description": "File laporan keuangan baru di bronze/manual/fundamentals/ -> ingest + retrain modul sektor",
+  "typeProperties": {
+    "blobPathBeginsWith": "/bronze/blobs/manual/fundamentals/",
+    "ignoreEmptyBlobs": true,
+    "scope": "__LAKE_ID__",
+    "events": [
+      "Microsoft.Storage.BlobCreated"
+    ]
+  },
+  "pipelines": [
+    {
+      "pipelineReference": {
+        "referenceName": "pl_sector_daily",
+        "type": "PipelineReference"
+      },
+      "parameters": {
+        "retrain": true
+      }
+    }
+  ]
+}

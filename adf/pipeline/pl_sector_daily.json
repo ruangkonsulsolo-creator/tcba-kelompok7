@@ -1,0 +1,38 @@
+{
+  "description": "Modul sektor (20 emiten): Yahoo/Google News -> Bronze -> Silver -> Gold; retrain Azure ML bila ada kuartal laporan baru atau parameter retrain=true.",
+  "parameters": {
+    "retrain": {
+      "type": "bool",
+      "defaultValue": false
+    }
+  },
+  "activities": [
+    {
+      "name": "SectorIngest",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:06:00",
+        "retry": 2,
+        "retryIntervalInSeconds": 90,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_ingest",
+        "method": "POST",
+        "body": {
+          "value": "@json(concat('{\"retrain\":', toLower(string(pipeline().parameters.retrain)), '}'))",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": []
+    }
+  ],
+  "annotations": [
+    "tcba7",
+    "sektor"
+  ]
+}

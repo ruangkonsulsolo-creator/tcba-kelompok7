@@ -1,0 +1,38 @@
+{
+  "description": "Modul sektor: kirim command job train_sector.py ke Azure ML (cluster 0-1 node).",
+  "parameters": {
+    "trigger": {
+      "type": "string",
+      "defaultValue": "mingguan"
+    }
+  },
+  "activities": [
+    {
+      "name": "SectorRetrain",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:03:00",
+        "retry": 2,
+        "retryIntervalInSeconds": 90,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_retrain",
+        "method": "POST",
+        "body": {
+          "value": "@json(concat('{\"trigger\":\"', pipeline().parameters.trigger, '\"}'))",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": []
+    }
+  ],
+  "annotations": [
+    "tcba7",
+    "sektor"
+  ]
+}
