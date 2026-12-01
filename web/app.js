@@ -1,559 +1,304 @@
-// TCBA 7 Project — dashboard TCBA Kelompok 7. Membaca API Azure Function (read-only) dan menggambar halaman.
+// TeleProfit Radar — dashboard dinamis TCBA Kelompok 7.
+// Membaca API Azure Function: /api/sector (batch: prediksi 6 rasio, skor, akurasi), /api/stream (real-time, cache 5 menit),
+// /api/sector_detail (per emiten). Data stream diperbarui otomatis tiap 60 detik, data batch tiap 5 menit.
 const API = (window.TCBA_API_BASE || "").replace(/\/$/, "") + "/api/";
-const TICKS = ["TLKM", "ISAT", "EXCL"];
-const CO = {
-  TLKM: { short: "Telkom", name: "Telkom Indonesia", full: "PT Telkom Indonesia (Persero) Tbk", c: "#2a78d6",
-          desc: "BUMN telekomunikasi terbesar; induk Telkomsel (seluler) dan IndiHome (internet rumah)." },
-  ISAT: { short: "Indosat", name: "Indosat Ooredoo Hutchison", full: "PT Indosat Tbk", c: "#eb6834",
-          desc: "Operator seluler merek IM3 dan Tri; hasil merger Indosat Ooredoo dan Hutchison 3 (2022)." },
-  EXCL: { short: "XLSmart", name: "XLSMART Telecom Sejahtera", full: "PT XLSMART Telecom Sejahtera Tbk", c: "#1baf7a",
-          desc: "Dahulu XL Axiata; bergabung dengan Smartfren pada 2025 (merek XL, AXIS, Smartfren)." },
-  JKSE: { short: "IHSG", name: "IHSG", c: "#898781" },
-};
-const DIR = { naik: "Naik", stabil: "Stabil", turun: "Turun" };
-const ARROW = { naik: "▲", stabil: "■", turun: "▼" };
-const DIRC = { naik: "#0a7d2c", stabil: "#c99a06", turun: "#c0392b" };
-const RATIO = { roe_ttm: "ROE", roa_ttm: "ROA", npm_ttm: "NPM" };
-const FEAT = {
-  base_gap: "Efek basis (ROE kuartal ini − kuartal yang keluar)", ni_base_gap: "Efek basis laba (% dari laba setahun)",
-  roe_q: "ROE kuartal ini", roe_q_drop: "ROE kuartal yang keluar dari hitungan", roe_ttm_chg1: "Perubahan ROE kuartal lalu",
-  roe_ttm_chg4: "Perubahan ROE setahun", npm_ttm_chg1: "Perubahan margin laba kuartal lalu", rev_growth_yoy: "Pertumbuhan pendapatan",
-  roe_ttm: "ROE (TTM)", roa_ttm: "ROA (TTM)", npm_ttm: "Margin laba bersih (TTM)", ret_q: "Return saham kuartalan",
-  vol_q: "Volatilitas saham", volume_chg: "Perubahan volume transaksi", excess_ret_q: "Return di atas IHSG", ret_jkse: "Return IHSG",
-  usd_idr_avg: "Kurs USD/IDR", usd_idr_chg: "Perubahan kurs USD/IDR", bi_rate: "BI-Rate", bi_rate_chg: "Perubahan BI-Rate",
-  inflation_yoy: "Inflasi", sent_mean: "Skor sentimen berita", sent_n: "Jumlah berita", sent_neg_share: "Porsi berita negatif",
-  has_news: "Ada berita", evt_merger: "Penanda merger", evt_akuntansi: "Penanda perubahan akuntansi", q_of_year: "Kuartal ke-", ticker: "Emiten",
-};
-const GLOSS = {
-  roe: ["ROE (Return on Equity)", "Laba bersih dibagi modal pemegang saham. ROE 12% berarti setiap Rp100 modal menghasilkan laba Rp12 setahun."],
-  roa: ["ROA (Return on Assets)", "Laba bersih dibagi total aset. Menunjukkan seberapa efisien aset dipakai untuk menghasilkan laba."],
-  npm: ["NPM (Net Profit Margin)", "Laba bersih dibagi pendapatan. NPM 10% berarti dari Rp100 pendapatan tersisa laba Rp10."],
-  ttm: ["TTM (trailing twelve months)", "Dihitung dari 4 kuartal terakhir, supaya pola musiman tidak membuat angka naik-turun palsu."],
-  yoy: ["YoY (year on year)", "Dibandingkan dengan periode yang sama tahun sebelumnya."],
-  walkforward: ["Uji maju-bertahap (walk-forward)", "Model hanya boleh belajar dari data sebelum kuartal yang ditebak, persis seperti memakai model di dunia nyata. Tidak ada contekan dari masa depan."],
-  macrof1: ["Macro-F1", "Skor 0–1 yang menilai ketepatan untuk ketiga arah secara seimbang. Tebakan acak sekitar 0,33."],
-  importance: ["Permutation importance", "Seberapa turun ketepatan model kalau satu faktor diacak. Makin besar, makin diandalkan model."],
-  dr2: ["ΔR² (tambahan daya jelas)", "Berapa besar tambahan bagian naik-turun rasio yang bisa dijelaskan setelah satu kelompok data dimasukkan. 0,10 = tambahan 10%."],
-  pvalue: ["p-value", "Peluang hasil seperti ini muncul hanya karena kebetulan. Di bawah 0,05 umumnya dianggap signifikan."],
-  spearman: ["Korelasi Spearman (ρ)", "Ukuran −1 sampai 1 apakah dua hal cenderung bergerak searah (positif) atau berlawanan (negatif)."],
-  efekbasis: ["Efek basis", "Laba setahun (TTM) kuartal depan = laba setahun sekarang + laba kuartal baru − laba kuartal yang keluar dari hitungan. Kalau laba kuartal ini lebih besar dari kuartal yang akan keluar, rasio cenderung naik."],
-};
-const charts = {};
-const cache = {};
-const state = { h: "rt", tab: "ringkasan", histRatio: "roe_ttm", pxDays: 365, rtTick: 0 };
+const LOGOS = { TLKM: "logo/tlkm.png", ISAT: "logo/isat.png", EXCL: "logo/excl.png", ...(window.TCBA_LOGOS || {}) };
+const RK = ["roe", "roa", "npm", "ebitda_m", "opm", "der"];
+const S = { sector: null, stream: null, tab: "ringkasan", seg: "Semua", sort: "composite", emiten: "TLKM", ratio: "roe",
+            picks: ["TLKM", "ISAT", "EXCL"], charts: {}, lastStream: 0, lastSector: 0, timer: null };
+const fmt = (v, d = 1) => (v == null || !isFinite(v) ? "–" : Number(v).toLocaleString("id-ID", { minimumFractionDigits: d, maximumFractionDigits: d }));
+const sgn = (v, d = 1) => (v == null || !isFinite(v) ? "–" : (v > 0 ? "+" : "") + fmt(v, d));
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const ago = iso => { if (!iso) return ""; const m = (Date.now() - new Date(iso)) / 60000; return m < 60 ? `${Math.max(1, m | 0)} mnt lalu` : m < 1440 ? `${(m / 60) | 0} jam lalu` : `${(m / 1440) | 0} hari lalu`; };
 
-// ---------------------------------------------------------------- utilitas
 async function get(path) {
-  if (cache[path]) return cache[path];
-  const p = fetch(API + path).then(async r => {
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    return j;
-  });
-  cache[path] = p;
-  p.catch(() => delete cache[path]);
-  return p;
+  const r = await fetch(API + path, { cache: "no-store" });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
 }
-const HQ = (sep = "?") => (state.h === "4" ? `${sep}horizon=4` : state.h === "rt" ? `${sep}model=realtime` : "");
-const RT = () => state.h === "rt";
-const pct = (v, d = 0) => (v == null ? "–" : (v * 100).toFixed(d).replace(".", ",") + "%");
-const num = (v, d = 2) => (v == null || isNaN(v) ? "–" : Number(v).toFixed(d).replace(".", ","));
-const pctv = (v, d = 1) => (v == null || isNaN(v) ? "–" : num(v, d) + "%");
-const signed = (v, d = 1, u = "") => (v == null ? "–" : (v > 0 ? "+" : "") + num(v, d) + u);
-const pill = l => `<span class="pill ${l}">${ARROW[l] || ""} ${DIR[l] || l}</span>`;
-const tic = (t, label) => `<td class="tic" style="--c:${(CO[t] || {}).c || "#7c8a90"}">${label || t}</td>`;
-const logo = t => `<span class="logo${t === "ISAT" ? " wide" : ""}"><img src="logo/${t.toLowerCase()}.png" alt="Logo ${CO[t].full}" loading="lazy"></span>`;
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-function fail(sel, e, cols = 9) { const el = document.querySelector(sel); if (el) el.innerHTML = `<tr><td class="err" colspan="${cols}">Data belum bisa dimuat: ${esc(e.message)}</td></tr>`; }
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 4000); }
+function info(t) { return (S.sector?.universe || []).find(u => u.ticker === t) || { ticker: t, name: t, c: "#6b7a8f", seg: "" }; }
+function logo(t, size = "") {
+  const u = info(t);
+  if (LOGOS[t]) return `<span class="logo ${size}"><img src="${LOGOS[t]}" alt="Logo ${esc(u.name)}"></span>`;
+  return `<span class="logo badge ${size}" style="background:${u.c}" title="${esc(u.name)}">${t}</span>`;
+}
+function emCell(t) { const u = info(t); return `<div class="em">${logo(t)}<div class="nm"><b>${t}</b><span>${esc(u.name)}</span></div></div>`; }
+function cls(p) { if (!p) return "na"; const good = (p.direction === "naik" && p.good_dir > 0) || (p.direction === "turun" && p.good_dir < 0); return p.direction === "stabil" ? "fl" : good ? "up" : "dn"; }
+const ARW = { naik: "▲", turun: "▼", stabil: "■" };
+const rlabel = r => S.sector?.ratios?.[r]?.label || r;
+const runit = r => (S.sector?.ratios?.[r]?.unit === "x" ? "x" : "%");
+const predOf = (t, r) => (S.sector?.predictions || []).find(p => p.ticker === t && p.ratio === r);
+const scoreOf = t => (S.sector?.scores || []).find(s => s.ticker === t) || {};
+function chart(id, cfg) { if (S.charts[id]) S.charts[id].destroy(); const el = document.getElementById(id); if (!el) return; S.charts[id] = new Chart(el, cfg); return S.charts[id]; }
+Chart.defaults.font.family = "Plus Jakarta Sans"; Chart.defaults.color = "#4a5261"; Chart.defaults.plugins.legend.labels.boxWidth = 12;
 
-function confidence(r) {
-  const p = [r.proba_naik, r.proba_stabil, r.proba_turun].map(Number).sort((a, b) => b - a);
-  const top = p[0], gap = p[0] - p[1];
-  if (gap < 0.06) return { n: 1, label: "belum yakin", unclear: true };
-  if (top >= 0.6) return { n: 3, label: "keyakinan tinggi" };
-  if (top >= 0.45) return { n: 2, label: "keyakinan sedang" };
-  return { n: 1, label: "keyakinan rendah" };
+// ------------------------------------------------------------------ status & refresh
+function setLive(ok, txt, sub) { $("#live-dot").className = "dot " + (ok ? "on" : "err"); $("#live-t").textContent = txt; $("#live-s").textContent = sub || ""; }
+async function loadSector(force) {
+  if (!force && S.sector && Date.now() - S.lastSector < 300000) return;
+  S.sector = await get("sector"); S.lastSector = Date.now();
 }
-const barsHTML = c => `<span class="conf"><span class="bars" data-n="${c.n}" aria-hidden="true"><i></i><i></i><i></i></span>${c.label}</span>`;
-function sentence(r, ratio) {
-  const c = confidence(r), co = CO[r.ticker];
-  if (c.unclear) return `Arah ${ratio} ${co.short} di ${r.predicted_quarter} belum jelas; peluang naik, stabil, dan turun hampir sama.`;
-  const verb = { naik: "naik", stabil: "relatif stabil", turun: "turun" }[r.prediction];
-  return `${ratio} ${co.short} diperkirakan <span class="dir ${r.prediction}">${verb}</span> di ${r.predicted_quarter}.`;
-}
-
-// Tiga prediksi: Real-time (model data harian, data diambil langsung dari sumber, cache 5 menit),
-// Kuartal depan (model paling akurat, berubah saat ada laporan keuangan baru), Tahun depan (horizon 4 kuartal).
-async function current() {
-  if (RT()) {
-    let d;
-    try { d = await get(`predict_live?model=realtime&t=${state.rtTick}`); }
-    catch (e) { d = await get(`predict_live?fresh=1&faktor=1&t=${state.rtTick}`); d.cadangan = true; }
-    return { live: true, rt: true, d, asOf: (d.items.find(x => x.data_as_of && x.data_as_of.prices) || {}).data_as_of, model: d.model,
-      trained_at: d.trained_at, nLive: (d.fitur_live_dipakai || []).length, nFeat: (d.fitur_model || []).length,
-      items: d.items.map(x => ({ ...x, base_quarter: x.fundamental_quarter })) };
-  }
-  const p = await get("predictions" + HQ());
-  return { live: false, model: p.model, trained_at: p.trained_at, nFeat: p.n_fitur, items: p.items };
-}
-const tgl = s => (s ? new Date(s + "T00:00:00").toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }) : "–");
-
-// ---------------------------------------------------------------- Chart.js dasar
-if (window.Chart) {
-  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
-  Chart.defaults.font.size = 12;
-  Chart.defaults.color = "#4a5a61";
-  Chart.defaults.borderColor = "#e7ecea";
-  Chart.defaults.plugins.legend.labels.boxWidth = 12;
-  Chart.defaults.plugins.legend.labels.boxHeight = 12;
-  Chart.defaults.plugins.tooltip.backgroundColor = "#16242b";
-  Chart.defaults.plugins.tooltip.padding = 10;
-  Chart.defaults.elements.line.borderWidth = 2;
-  Chart.defaults.elements.point.radius = 0;
-  Chart.defaults.elements.point.hoverRadius = 5;
-  Chart.defaults.elements.bar.borderRadius = 4;
-  Chart.defaults.interaction = { mode: "index", intersect: false };
-  Chart.defaults.maintainAspectRatio = false;
-}
-function draw(id, cfg) {
-  if (!window.Chart) return;
-  const el = document.getElementById(id);
-  if (!el) return;
-  if (charts[id]) charts[id].destroy();
-  charts[id] = new Chart(el, cfg);
-}
-const pctAxis = { ticks: { callback: v => v + "%" } };
-
-// ---------------------------------------------------------------- status atas
-async function loadStatus() {
-  const api = document.getElementById("st-api");
-  try { const h = await get("health"); api.textContent = h.model_ready ? "normal" : "model belum ada"; api.className = "ok"; }
-  catch (e) { api.textContent = "API tidak terjangkau"; api.className = "bad"; }
+async function loadStream() { S.stream = await get("stream"); S.lastStream = Date.now(); }
+async function refresh(force = false) {
   try {
-    const r = await get("retrain_log");
-    const last = r.items[r.items.length - 1] || {};
-    document.getElementById("st-retrain").textContent = `${r.count}× (terakhir ${String(last.trained_at || "").slice(0, 10)})`;
-    document.getElementById("st-data").textContent = last.data_max_quarter || "–";
-  } catch (e) { /* biarkan */ }
-  try { const m = await get("metrics"); document.getElementById("st-model").textContent = String(m.best_model || "–").replace("|", " · "); }
-  catch (e) { /* biarkan */ }
-}
-
-// ---------------------------------------------------------------- RINGKASAN
-async function renderRingkasan() {
-  const ratioName = "ROE";
-  let p, ratios;
-  try { [p, ratios] = await Promise.all([current(), get("ratios")]); }
-  catch (e) { document.getElementById("hero-title").textContent = "Prediksi belum tersedia"; document.getElementById("companies").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  const items = TICKS.map(t => p.items.find(r => r.ticker === t)).filter(Boolean);
-  const hz = { rt: "Real-time", 1: "Kuartal depan", 4: "Tahun depan" }[state.h];
-  const cnt = { naik: 0, stabil: 0, turun: 0, unclear: 0 };
-  items.forEach(r => (confidence(r).unclear ? cnt.unclear++ : cnt[r.prediction]++));
-  const parts = [["naik", "naik"], ["stabil", "stabil"], ["turun", "turun"]].filter(([k]) => cnt[k]).map(([k, w]) => `${cnt[k]} ${w}`);
-  if (cnt.unclear) parts.push(`${cnt.unclear} belum jelas`);
-  document.getElementById("hero-title").textContent = `${hz}: ROE operator telko diperkirakan ${parts.join(", ")}`;
-  const gagal = p.rt ? Object.entries(p.d.status_sumber || {}).filter(([, v]) => v !== "ok").map(([k]) => k.split(":").pop()) : [];
-  document.getElementById("hero-asof").innerHTML = p.rt
-    ? `<span class="rt-dot"></span>Dihitung <b>${esc(p.d.diambil || "")}</b> dari harga saham dan IHSG (s.d. ${tgl((p.asOf || {}).prices)}), kurs, BI-Rate,
-       inflasi, dan berita terbaru. Diperbarui otomatis tiap 5 menit.${gagal.length ? ` Sumber tidak terjangkau: ${esc(gagal.join(", "))} (memakai data terakhir).` : ""}${
-       p.d.cadangan ? " Model real-time belum dilatih; sementara memakai model kuartalan." : ""}`
-    : state.h === "4" ? "Perkiraan 4 kuartal ke depan dari laporan keuangan terakhir dan pelatihan ulang terakhir."
-    : "Perkiraan kuartal depan dari laporan keuangan terakhir. Berubah saat laporan keuangan baru terbit dan model dilatih ulang.";
-
-  const byT = t => ratios.items.filter(r => r.ticker === t);
-  document.getElementById("companies").innerHTML = items.map(r => {
-    const co = CO[r.ticker], hist = byT(r.ticker), last = hist[hist.length - 1] || {};
-    const c = confidence(r);
-    return `<article class="co" style="--c:${co.c}">
-      <div class="co-head">${logo(r.ticker)}
-        <div><div class="co-name">${co.name}</div><div class="co-desc">${co.full}</div></div></div>
-      <div class="co-now"><span class="co-roe">${pctv(r.current_value)}</span>
-        <span class="co-roe-l">ROE ${r.base_quarter}<br>${hist.length > 4 ? `${signed(last.roe_ttm - hist[hist.length - 5].roe_ttm, 1, " poin")} dibanding setahun lalu` : ""}</span></div>
-      <div class="spark-wrap"><div class="spark"><canvas id="sp-${r.ticker}" aria-label="ROE ${co.name} 12 kuartal terakhir"></canvas></div>
-      <div class="spark-l">ROE 12 kuartal terakhir</div></div>
-      <div class="co-pred2">
-        <div class="pred-top"><span class="pill big ${r.prediction}">${ARROW[r.prediction]} ${DIR[r.prediction]}</span>
-          <span class="pred-q">ROE ${r.predicted_quarter}</span><span class="pred-conf">${c.label}</span></div>
-        <div class="pbar" aria-hidden="true">${["naik", "stabil", "turun"].map(k => `<i class="${k}" style="width:${(r["proba_" + k] * 100).toFixed(1)}%"></i>`).join("")}</div>
-        <div class="pbar-l"><span>Naik <b>${pct(r.proba_naik)}</b></span><span>Stabil <b>${pct(r.proba_stabil)}</b></span><span>Turun <b>${pct(r.proba_turun)}</b></span></div>
-        ${p.rt && (r.faktor || []).length ? `<div class="drv">Pendorong utama: <b>${esc(r.faktor[0].label)}</b> (${r.faktor[0].sumbangan > 0 ? "ke arah naik" : "ke arah turun"})</div>` : ""}
-      </div>
-    </article>`;
-  }).join("");
-  items.forEach(r => {
-    const hist = byT(r.ticker).slice(-12);
-    draw(`sp-${r.ticker}`, { type: "line", data: { labels: hist.map(x => x.quarter), datasets: [{ data: hist.map(x => x.roe_ttm),
-      borderColor: CO[r.ticker].c, pointRadius: hist.map((_, i) => (i === hist.length - 1 ? 3 : 0)), pointBackgroundColor: CO[r.ticker].c, tension: .25 }] },
-      options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `ROE ${num(x.raw, 1)}%` } } },
-        scales: { x: { display: false }, y: { display: false } } } });
-  });
-
-  renderHist(ratios);
-  const latestQ = {};
-  document.querySelector("#tbl-kpi tbody").innerHTML = TICKS.map(t => {
-    const h = byT(t), l = h[h.length - 1] || {}; latestQ[t] = l.quarter;
-    return `<tr>${tic(t)}<td class="num">${pctv(l.roe_ttm)}</td><td class="num">${pctv(l.roa_ttm)}</td><td class="num">${pctv(l.npm_ttm)}</td><td class="num">${signed(l.rev_growth_yoy, 1, "%")}</td></tr>`;
-  }).join("");
-  document.getElementById("kpi-q").textContent = "per " + [...new Set(Object.values(latestQ))].join(" / ");
-
-  try {
-    const m = await get("metrics" + HQ());
-    const t = m.test || {}, b = (m.baselines || {}).persistence || {};
-    document.getElementById("callout-akurasi").innerHTML = `<b>Seberapa bisa dipercaya?</b> Pada kuartal uji yang tidak dipakai
-      untuk belajar, model ini tepat ${pct(t.accuracy)} dari ${t.n || "beberapa"} tebakan. Sebagai pembanding, tebakan acak tepat
-      sekitar 33% dan cara naif (menganggap arahnya sama dengan kuartal lalu) ${pct(b.accuracy)}. Anggap perkiraan ini sebagai
-      gambaran arah, bukan kepastian. Rinciannya ada di tab Akurasi model.`;
-  } catch (e) { /* opsional */ }
-}
-
-function renderHist(ratios) {
-  const key = state.histRatio, qs = [...new Set(ratios.items.map(r => r.quarter))].sort();
-  draw("ch-hist", { type: "line", data: { labels: qs, datasets: TICKS.map(t => ({ label: CO[t].name, borderColor: CO[t].c, backgroundColor: CO[t].c, tension: .2,
-      data: qs.map(q => (ratios.items.find(r => r.ticker === t && r.quarter === q) || {})[key] ?? null) })) },
-    options: { spanGaps: true, plugins: { tooltip: { callbacks: { label: x => `${x.dataset.label}: ${num(x.raw, 1)}%` } } },
-      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8 } }, y: pctAxis } } });
-  document.querySelector("#tab-ringkasan .grid2 h2").innerHTML = `Perjalanan <abbr data-term="${RATIO[key].toLowerCase()}" tabindex="0">${RATIO[key]}</abbr> sejak ${qs[0] || ""}`;
-  document.getElementById("hist-note").innerHTML = `${RATIO[key]} dihitung dari laba 4 kuartal terakhir (<abbr data-term="ttm" tabindex="0">TTM</abbr>).`;
-}
-
-// ---------------------------------------------------------------- PREDIKSI
-let liveTimer = null, lastLive = {};
-async function renderPrediksi() {
-  try {
-    const p = await current();
-    const items = TICKS.map(t => p.items.find(r => r.ticker === t)).filter(Boolean);
-    document.getElementById("model-info").innerHTML = `model ${esc((p.model || "").replace("|", " · "))}${p.nFeat ? `, ${p.nFeat} faktor` : ""}${
-      p.rt ? `, dihitung ${esc(p.d.diambil || "")}` : `, dilatih ${String(p.trained_at || "").slice(0, 10)}`}`;
-    document.querySelectorAll("#tab-prediksi .rt-only").forEach(el => (el.hidden = !p.rt));
-    if (p.rt) renderFaktor(p);
-    draw("ch-proba", { type: "bar", data: { labels: items.map(r => CO[r.ticker].name), datasets: ["naik", "stabil", "turun"].map(k => ({
-        label: DIR[k], data: items.map(r => r["proba_" + k]), backgroundColor: DIRC[k], borderColor: "#fff", borderWidth: { left: 2, right: 0 }, borderSkipped: false })) },
-      options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: true },
-        plugins: { tooltip: { callbacks: { label: x => `${x.dataset.label}: ${pct(x.raw)}` } } },
-        scales: { x: { stacked: true, max: 1, ticks: { callback: v => v * 100 + "%" } }, y: { stacked: true, grid: { display: false } } } } });
-    document.querySelector("#tbl-pred tbody").innerHTML = items.map(r => `<tr>${tic(r.ticker)}<td>${r.base_quarter}</td><td>${r.predicted_quarter}</td>
-      <td>${pill(r.prediction)}</td><td>${barsHTML(confidence(r))}</td><td class="num">${pct(r.proba_naik)}</td><td class="num">${pct(r.proba_stabil)}</td>
-      <td class="num">${pct(r.proba_turun)}</td><td class="num">${pctv(r.current_value)}</td></tr>`).join("");
-  } catch (e) { fail("#tbl-pred tbody", e); }
-  renderDaily();
-  loadLive();
-}
-
-async function renderDaily() {
-  if (!RT()) return;
-  const info = document.getElementById("daily-info");
-  try {
-    const d = await get(`realtime_history?days=60&t=${state.rtTick}`);
-    const it = d.items, ts = [...new Set(it.map(x => x.ts))].sort();
-    const score = x => (x ? x.proba_naik - x.proba_turun : null);
-    const at = (t, k) => it.find(x => x.ticker === t && x.ts === k);
-    const before = (t, hrs) => { const lim = new Date(new Date(ts[ts.length - 1].replace(" ", "T")) - hrs * 3600e3);
-      const c = it.filter(x => x.ticker === t && new Date(x.ts.replace(" ", "T")) <= lim); return c[c.length - 1]; };
-    info.textContent = `${ts.length} titik, ${ts[0]} – ${ts[ts.length - 1]} WIB`;
-    const back = it.filter(x => x.sumber === "hitung_mundur").map(x => x.date).sort();
-    document.getElementById("daily-backfill").textContent = back.length ? `Titik harian sampai ${tgl(back[back.length - 1])} dihitung mundur saat model
-      ini mulai dipakai (data pasar dan berita pada tanggal itu, dengan laporan keuangan terakhir).` : "";
-    draw("ch-daily", { type: "line", data: { labels: ts, datasets: TICKS.map(t => ({ label: CO[t].name, borderColor: CO[t].c, backgroundColor: CO[t].c,
-        data: ts.map(k => { const x = at(t, k); return x ? +(score(x) * 100).toFixed(1) : null; }), spanGaps: true, tension: .2,
-        pointRadius: ts.map((_, i) => (i === ts.length - 1 ? 3 : 0)) })) },
-      options: { plugins: { tooltip: { callbacks: { label: x => { const r = at(TICKS[x.datasetIndex], ts[x.dataIndex]);
-          return r ? `${x.dataset.label}: ${DIR[r.prediction]} (naik ${pct(r.proba_naik)}, turun ${pct(r.proba_turun)})` : ""; } } } },
-        scales: { y: { min: -100, max: 100, ticks: { callback: v => (v > 0 ? "+" : "") + v } }, x: { ticks: { maxTicksLimit: 8 }, grid: { display: false } } } } });
-    const last = ts[ts.length - 1];
-    document.querySelector("#tbl-daily tbody").innerHTML = TICKS.map(t => {
-      const a = at(t, last); if (!a) return "";
-      const d1 = before(t, 20), d7 = before(t, 24 * 6.5);
-      const cell = b => { if (!b) return "–"; const ch = score(a) - score(b);
-        return `${signed(score(b) * 100, 0)} <small class="${ch > 0 ? "up" : ch < 0 ? "down" : ""}">(${signed(ch * 100, 0)})</small>`; };
-      return `<tr>${tic(t)}<td>${a.predicted_quarter}</td><td>${pill(a.prediction)}</td><td class="num">${signed(score(a) * 100, 0)}</td>
-        <td class="num">${cell(d1)}</td><td class="num">${cell(d7)}</td>
-        <td class="num">${signed(a.ret_q, 1, "%")}</td><td class="num">${signed(a.sent_mean, 2)}</td><td class="num">${signed(a.usd_idr_chg, 1, "%")}</td></tr>`;
-    }).join("");
+    await Promise.all([loadSector(force), loadStream()]);
+    const m = S.sector.model || {};
+    const src = { azure_ml: "model Azure ML", function_fallback: "model cadangan Function", belum_ada: "model belum dilatih" }[S.sector.model_source] || "";
+    setLive(!S.stream.error, S.stream.error ? "Stream tertunda (pakai data batch)" : "LIVE · data stream", `diperbarui ${new Date().toLocaleTimeString("id-ID")} · ${src}`);
+    renderAll();
   } catch (e) {
-    info.textContent = "";
-    if (charts["ch-daily"]) charts["ch-daily"].destroy();
-    document.querySelector("#tbl-daily tbody").innerHTML = `<tr><td colspan="9" class="muted">Riwayat real-time mulai tercatat setelah model real-time dilatih
-      (pencatatan berikutnya tiap 30 menit pada jam bursa). ${esc(e.message)}</td></tr>`;
+    setLive(false, "Gagal memuat data", e.message); toast("API belum merespons: " + e.message);
+    if (S.sector) renderAll();
   }
 }
+function schedule() { clearInterval(S.timer); if ($("#auto").checked) S.timer = setInterval(() => refresh(false), 60000); }
 
-function renderFaktor(p) {
-  const items = TICKS.map(t => p.items.find(r => r.ticker === t)).filter(Boolean);
-  const labels = [...new Set(items.flatMap(r => (r.faktor || []).map(f => f.label)))];
-  if (!labels.length) {
-    if (charts["ch-faktor"]) charts["ch-faktor"].destroy();
-  } else {
-    const tot = l => items.reduce((a, r) => a + Math.abs(((r.faktor || []).find(f => f.label === l) || {}).sumbangan || 0), 0);
-    labels.sort((a, b) => tot(b) - tot(a));
-    draw("ch-faktor", { type: "bar", data: { labels, datasets: items.map(r => ({ label: CO[r.ticker].name, backgroundColor: CO[r.ticker].c,
-        data: labels.map(l => { const f = (r.faktor || []).find(x => x.label === l); return f ? +(f.sumbangan * 100).toFixed(1) : 0; }) })) },
-      options: { indexAxis: "y", plugins: { tooltip: { callbacks: { label: x => { const f = (items[x.datasetIndex].faktor || []).find(z => z.label === x.label);
-          return `${x.dataset.label}: ${signed(x.raw, 1)} poin (nilai ${num(f && f.nilai, 2)}, normal ${num(f && f.median_latih, 2)})`; } } } },
-        scales: { x: { ticks: { callback: v => (v > 0 ? "+" : "") + v } }, y: { grid: { display: false } } } } });
+// ------------------------------------------------------------------ ticker tape
+function renderTape() {
+  const q = S.stream?.quotes || [];
+  const order = ["Emiten", "Indeks", "Komoditas", "Kurs", "Risiko"];
+  const items = [...q].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group)).map(x => {
+    const c = x.chg_1d; const em = x.group === "Emiten";
+    const name = em ? x.symbol.replace(".JK", "") : x.name;
+    return `<span class="tk ${em ? "e" : ""}"><b>${esc(name)}</b><span class="v">${fmt(x.last, x.last > 1000 ? 0 : 2)}</span><span class="${c >= 0 ? "u" : "d"}">${c == null ? "" : (c >= 0 ? "▲" : "▼") + fmt(Math.abs(c), 2) + "%"}</span></span>`;
+  }).join("");
+  $("#tape").innerHTML = items + items;
+}
+
+// ------------------------------------------------------------------ gauge
+function drawGauge(v) {
+  const c = $("#gauge"); const x = c.getContext("2d"); const W = c.width, H = c.height; x.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H - 40, r = 92, segs = [[0, 35, "#27b36a"], [35, 55, "#f0b429"], [55, 75, "#f0772a"], [75, 100, "#d1352b"]];
+  x.lineWidth = 20;
+  for (const [a, b, col] of segs) { x.beginPath(); x.strokeStyle = col; x.arc(cx, cy, r, Math.PI + Math.PI * a / 100, Math.PI + Math.PI * b / 100); x.stroke(); }
+  const ang = Math.PI + Math.PI * Math.min(100, Math.max(0, v || 0)) / 100;
+  x.strokeStyle = "#14181f"; x.lineWidth = 4; x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx + Math.cos(ang) * (r - 26), cy + Math.sin(ang) * (r - 26)); x.stroke();
+  x.fillStyle = "#14181f"; x.beginPath(); x.arc(cx, cy, 7, 0, 2 * Math.PI); x.fill();
+}
+
+// ------------------------------------------------------------------ RINGKASAN
+function ratioTile(t, r) {
+  const p = predOf(t, r); const u = runit(r);
+  if (!p) return `<div class="rt"><div class="l">${rlabel(r)}</div><div class="v">–</div><div class="c">belum ada data</div></div>`;
+  return `<div class="rt ${cls(p)}" title="Rentang 80%: ${fmt(p.lo80, 2)}–${fmt(p.hi80, 2)}${u}. Peluang naik ${fmt(p.p_naik * 100, 0)}%, turun ${fmt(p.p_turun * 100, 0)}%.">
+    <div class="l">${rlabel(r)}</div><div class="v">${fmt(p.predicted, u === "x" ? 2 : 1)}${u}</div>
+    <div class="c">${ARW[p.direction]} ${sgn(p.delta, u === "x" ? 2 : 1)} dari ${fmt(p.current, u === "x" ? 2 : 1)}</div></div>`;
+}
+function renderRingkasan() {
+  const sec = S.sector, st = S.stream;
+  const g = st?.geo_risk || {}; drawGauge(g.value); $("#gri-v").textContent = fmt(g.value, 0); $("#gri-l").textContent = g.level || "–";
+  const uni = sec?.universe || []; $("#k-emiten").textContent = uni.length; $("#k-emiten-s").textContent = `${uni.filter(u => u.fund).length} dengan laporan kuartalan otomatis`;
+  const up = (sec?.scores || []).filter(s => (s.n_membaik || 0) > (s.n_memburuk || 0)).length; $("#k-up").textContent = `${up} / ${(sec?.scores || []).filter(s => s.has_fund).length}`;
+  const m = sec?.model || {};
+  $("#k-model").textContent = sec?.model_source === "azure_ml" ? (m.model_version || "sektor-v1") : sec?.model_source === "function_fallback" ? "cadangan (Function)" : "belum dilatih";
+  $("#k-model-s").textContent = m.trained_at ? `dilatih ${new Date(m.trained_at).toLocaleString("id-ID")} · ${m.n_rows || 0} baris` : "–";
+  // sorotan
+  const hl = uni.filter(u => u.hl).map(u => u.ticker);
+  $("#hl").innerHTML = hl.map(t => {
+    const s = scoreOf(t), u = info(t);
+    return `<article class="card hlc" style="--c:${u.c}"><div class="head"><div class="em">${logo(t, "lg")}<div class="nm"><b>${t}</b><span>${esc(u.name)}</span></div></div>
+      <span class="rank-pill">Peringkat #${s.rank ?? "–"} / ${uni.length}</span></div>
+      <div class="rgrid">${RK.map(r => ratioTile(t, r)).join("")}</div>
+      <div class="meta"><span>Harga <b>${fmt(s.close, 0)}</b> (${sgn(s.ret_20d)}% 20h)</span><span>Teknikal <b>${s.tech_signal || "–"}</b></span>
+      <span>Berita 30h <b>${s.n_news ?? 0}</b> · positif ${fmt((s.pos_share || 0) * 100, 0)}%</span></div></article>`;
+  }).join("");
+  // top5
+  const sc = sec?.scores || []; const mx = Math.max(...sc.map(s => Math.abs(s.composite || 0)), 1);
+  $("#top5").innerHTML = sc.slice(0, 5).map((s, i) => `<li><span class="n">${i + 1}</span>${emCell(s.ticker)}<div class="meter"><i style="width:${50 + 50 * (s.composite || 0) / mx}%;background:${info(s.ticker).c}"></i></div></li>`).join("");
+  // tekanan segmen
+  const sp = st?.segment_pressure || [];
+  chart("c-seg", { type: "bar", data: { labels: sp.map(d => d.segmen), datasets: [{ data: sp.map(d => d.tekanan), backgroundColor: sp.map(d => d.tekanan >= 0 ? "#27b36a" : "#e0483e"), borderRadius: 6 }] },
+    options: { indexAxis: "y", maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { min: -100, max: 100, grid: { color: "#eef1f6" } }, y: { grid: { display: false } } } } });
+}
+
+// ------------------------------------------------------------------ PREDIKSI
+function renderPrediksi() {
+  const sec = S.sector; if (!sec) return;
+  const segs = ["Semua", ...new Set(sec.universe.map(u => u.seg))];
+  $("#seg-filter").innerHTML = segs.map(s => `<button class="chip ${s === S.seg ? "on" : ""}" data-seg="${s}">${s}</button>`).join("");
+  let rows = sec.universe.filter(u => S.seg === "Semua" || u.seg === S.seg).map(u => u.ticker);
+  const key = t => S.sort === "composite" ? -(scoreOf(t).composite ?? -9) : -((predOf(t, S.sort)?.delta ?? -999) * (S.sort === "der" ? -1 : 1));
+  rows.sort((a, b) => key(a) - key(b));
+  const head = `<tr><th>Emiten</th><th>Segmen</th>${RK.map(r => `<th>${rlabel(r)}</th>`).join("")}<th>Skor</th></tr>`;
+  const body = rows.map(t => {
+    const u = info(t), s = scoreOf(t);
+    const cells = RK.map(r => {
+      const p = predOf(t, r); const d = runit(r) === "x" ? 2 : 1;
+      if (!p) return `<td><span class="cell na">${u.fund ? "–" : "tidak ada<br><small>laporan otomatis</small>"}</span></td>`;
+      return `<td><span class="cell ${cls(p)}" title="Rentang 80%: ${fmt(p.lo80, d)}–${fmt(p.hi80, d)}"><b>${ARW[p.direction]} ${fmt(p.predicted, d)}</b><small>dari ${fmt(p.current, d)}</small></span></td>`;
+    }).join("");
+    return `<tr class="${u.hl ? "hlrow" : ""}" style="--c:${u.c}" data-t="${t}"><td>${emCell(t)}</td><td><span class="tag">${u.seg}</span></td>${cells}<td class="num"><b>#${s.rank ?? "–"}</b></td></tr>`;
+  }).join("");
+  $("#t-pred").innerHTML = `<thead>${head}</thead><tbody>${body}</tbody>`;
+}
+
+// ------------------------------------------------------------------ LEADERBOARD
+function renderBoards() {
+  const sc = S.sector?.scores || [];
+  const boards = [
+    ["Skor gabungan", "composite", v => fmt(v, 2), "Gabungan model, teknikal, sentimen, stream"],
+    ["Prediksi model (profit naik)", "model_score", v => fmt(v, 2), "Rata-rata perubahan 6 rasio yang diprediksi (DER dibalik)"],
+    ["Teknikal", "tech_score", v => fmt(v, 2), "Momentum 20/60 hari, posisi vs MA50/MA200, RSI"],
+    ["Paling banyak diberitakan", "n_news", v => fmt(v, 0), "Jumlah judul berita 30 hari terakhir"],
+    ["Sentimen paling positif", "pos_share", v => fmt(v * 100, 0) + "%", "Porsi judul bernada positif (≥3 berita)"],
+  ];
+  $("#boards").innerHTML = boards.map(([title, k, f, note]) => {
+    let rows = sc.filter(s => s[k] != null && (k !== "pos_share" || (s.n_news || 0) >= 3)).sort((a, b) => b[k] - a[k]).slice(0, 10);
+    const vals = rows.map(r => r[k]); const lo = Math.min(...vals, 0), hi = Math.max(...vals, 1e-9);
+    return `<article class="card board"><h3>${title}</h3><p class="foot" style="margin:-6px 0 8px">${note}</p><ol>${rows.map((r, i) => {
+      const u = info(r.ticker);
+      return `<li class="${u.hl ? "hlb" : ""}" style="--c:${u.c}"><span class="n">${i + 1}</span><div class="em">${logo(r.ticker, "sm")}<b>${r.ticker}</b></div><span class="s">${f(r[k])}</span>
+      <div class="meter"><i style="width:${8 + 92 * (r[k] - lo) / ((hi - lo) || 1)}%;background:${u.c}"></i></div></li>`;
+    }).join("") || '<p class="empty">Belum ada data</p>'}</ol></article>`;
+  }).join("");
+}
+
+// ------------------------------------------------------------------ STREAM
+function spark(points, up) {
+  if (!points || points.length < 2) return "";
+  const lo = Math.min(...points), hi = Math.max(...points), W = 84, H = 26;
+  const d = points.map((p, i) => `${(i / (points.length - 1)) * W},${H - 2 - ((p - lo) / ((hi - lo) || 1)) * (H - 4)}`).join(" ");
+  return `<svg viewBox="0 0 ${W} ${H}"><polyline fill="none" stroke="${up ? "#0b8a47" : "#d1352b"}" stroke-width="1.6" points="${d}"/></svg>`;
+}
+function renderStream() {
+  const st = S.stream; if (!st) return;
+  $("#q-asof").textContent = st.as_of ? `· ${new Date(st.as_of).toLocaleTimeString("id-ID")}` : "";
+  const groups = ["Indeks", "Komoditas", "Kurs", "Risiko", "Emiten"];
+  $("#qgroups").innerHTML = groups.map(g => {
+    const q = st.quotes.filter(x => x.group === g); if (!q.length) return "";
+    return `<article class="card"><h3>${g === "Emiten" ? "Saham telekomunikasi (intrahari)" : g}</h3>${q.map(x => {
+      const c = x.chg_1d;
+      return `<div class="q"><div class="nm">${esc(g === "Emiten" ? x.symbol.replace(".JK", "") : x.name)}${x.w >= 0.8 ? '<span class="wbadge" title="Bobot keterkaitan dengan perang/geopolitik tinggi">PERANG ' + fmt(x.w, 1) + "</span>" : ""}
+        <small>${esc(x.symbol)} · 5h ${sgn(x.chg_5d, 2)}%</small></div>${spark(x.spark, (x.chg_5d || 0) >= 0)}
+        <div><div class="pv">${fmt(x.last, x.last > 1000 ? 0 : 2)}</div><div class="pc ${c >= 0 ? "up-t" : "dn-t"}">${c == null ? "–" : sgn(c, 2) + "%"}</div></div></div>`;
+    }).join("")}</article>`;
+  }).join("");
+  const g = st.geo_risk || {};
+  const parts = { "Berita (48 jam)": g.news_component, ...(g.market_parts || {}) };
+  chart("c-gri", { type: "bar", data: { labels: Object.keys(parts), datasets: [{ data: Object.values(parts), backgroundColor: Object.values(parts).map(v => v > 60 ? "#e0483e" : v > 40 ? "#f0a32a" : "#27b36a"), borderRadius: 6 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100 } } } });
+  const ih = st.irg_history || [];
+  $("#irg-hist-empty").hidden = ih.length > 0;
+  chart("c-irg-hist", { type: "line", data: { labels: ih.map(p => new Date(p.t).toLocaleString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })),
+    datasets: [{ label: "IRG", data: ih.map(p => p.value), borderColor: "#e0483e", backgroundColor: "rgba(224,72,62,.12)", fill: true, tension: .25, pointRadius: ih.length > 40 ? 0 : 3 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100 } } } });
+  const tp = (g.topics || []).slice(0, 8);
+  chart("c-topic", { type: "bar", data: { labels: tp.map(t => t.topic), datasets: [{ label: "Skor risiko", data: tp.map(t => t.risk), backgroundColor: "#e6631b", borderRadius: 6 }, { label: "Jumlah berita", data: tp.map(t => t.n), backgroundColor: "#9fb3d9", borderRadius: 6 }] },
+    options: { indexAxis: "y", maintainAspectRatio: false } });
+  $("#geo-news").innerHTML = (st.headlines || []).slice(0, 30).map(h => `<li><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a>
+    <div class="m"><span class="tag">${esc(h.topic)}</span>${h.war >= 0.7 ? `<span class="tag war">kata perang ${fmt(h.war, 1)}</span>` : ""}${h.sent < 0 ? '<span class="tag neg">negatif</span>' : h.sent > 0 ? '<span class="tag pos">positif</span>' : ""}<span>${esc(h.source || "")}</span><span>${ago(h.published_utc)}</span></div></li>`).join("") || '<p class="empty">Belum ada berita</p>';
+  $("#seg-drivers").innerHTML = (st.segment_pressure || []).map(s => `<div class="sd"><div class="h"><span>${s.segmen}</span><span class="${s.tekanan >= 0 ? "up-t" : "dn-t"}">${sgn(s.tekanan, 1)}</span></div>
+    <div class="p">Kepekaan geopolitik ×${fmt(s.geo_sens, 1)} · ${s.penggerak.map(p => `${esc(p.name)} ${p.kontribusi >= 0 ? "▲" : "▼"}`).join(" · ")}</div></div>`).join("");
+  $("#w-note").textContent = st.catatan || "";
+}
+
+// ------------------------------------------------------------------ DETAIL
+async function renderDetail() {
+  const sec = S.sector; if (!sec) return;
+  const sel = $("#sel-emiten");
+  if (!sel.options.length) {
+    sel.innerHTML = sec.universe.map(u => `<option value="${u.ticker}">${u.ticker} · ${esc(u.name)}</option>`).join("");
+    $("#sel-ratio").innerHTML = RK.map(r => `<option value="${r}">${rlabel(r)}</option>`).join("");
   }
-  const m = p.d.makro_geopolitik || {};
-  document.getElementById("makro-info").textContent = m.n ? `${m.n} berita, ${m.days} hari terakhir` : "";
-  document.getElementById("makro-sum").innerHTML = m.n ? `<div><b class="${m.sent_mean > 0.05 ? "up" : m.sent_mean < -0.05 ? "down" : ""}">${signed(m.sent_mean, 2)}</b>
-      <span>rata-rata sentimen (−1 s.d. +1)</span></div><div><b>${pct(m.neg_share)}</b><span>berita bernada negatif</span></div>` : "";
-  document.getElementById("makro-list").innerHTML = (m.headlines || []).length ? m.headlines.map(h => `<li><span class="s ${h.score > 0.05 ? "up" : h.score < -0.05 ? "down" : ""}">${signed(h.score, 2)}</span>
-      <span>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a>` : esc(h.title)}<br><small>${esc(h.source || "")} · ${esc(h.published_utc)} UTC</small></span></li>`).join("")
-    : `<li class="muted">Berita makro belum bisa diambil saat ini.</li>`;
+  sel.value = S.emiten; $("#sel-ratio").value = S.ratio;
+  const t = S.emiten, u = info(t), s = scoreOf(t);
+  $("#d-head").innerHTML = `${logo(t, "lg")}<div><h2>${t} · ${esc(u.name)}</h2><span class="tag">${u.seg}</span></div>
+    <div class="stat"><div class="l">Harga</div><div class="v">${fmt(s.close, 0)}</div></div>
+    <div class="stat"><div class="l">Return 20h</div><div class="v ${s.ret_20d >= 0 ? "up-t" : "dn-t"}">${sgn(s.ret_20d)}%</div></div>
+    <div class="stat"><div class="l">RSI 14</div><div class="v">${fmt(s.rsi14, 0)}</div></div>
+    <div class="stat"><div class="l">Sinyal teknikal</div><div class="v">${s.tech_signal || "–"}</div></div>
+    <div class="stat"><div class="l">Peringkat</div><div class="v">#${s.rank ?? "–"}</div></div>`;
+  $("#d-ratios").innerHTML = RK.map(r => ratioTile(t, r)).join("");
+  let d;
+  try { d = await get(`sector_detail?ticker=${t}`); } catch (e) { toast(e.message); return; }
+  const r = S.ratio, hist = d.history || [], p = predOf(t, r);
+  $("#d-rt").textContent = `Riwayat ${rlabel(r)} per kuartal + prediksi kuartal berikutnya`;
+  const labels = hist.map(h => h.quarter).concat(p ? [p.predicted_quarter] : []);
+  const actual = hist.map(h => h[r]).concat(p ? [null] : []);
+  const pr = labels.map((_, i) => (p && i === labels.length - 1 ? p.predicted : p && i === labels.length - 2 ? p.current : null));
+  chart("c-dratio", { type: "line", data: { labels, datasets: [
+    { label: "Aktual", data: actual, borderColor: u.c, backgroundColor: u.c, tension: .25, pointRadius: 4 },
+    { label: "Prediksi", data: pr, borderColor: "#7a3cf0", borderDash: [6, 4], pointRadius: 6, pointStyle: "rectRot", spanGaps: true },
+    ...(p ? [{ label: "Rentang 80%", data: labels.map((_, i) => (i === labels.length - 1 ? [p.lo80, p.hi80] : null)), type: "bar", backgroundColor: "rgba(122,60,240,.15)", barPercentage: .3 }] : [])] },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom" } } } });
+  const px = d.prices || [];
+  chart("c-dprice", { type: "line", data: { labels: px.map(x => x.date), datasets: [
+    { label: "Harga", data: px.map(x => x.close), borderColor: u.c, pointRadius: 0, borderWidth: 1.8 },
+    { label: "MA50", data: px.map(x => x.ma50), borderColor: "#f0a32a", pointRadius: 0, borderWidth: 1.2 },
+    { label: "MA200", data: px.map(x => x.ma200), borderColor: "#7a8599", pointRadius: 0, borderWidth: 1.2 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom" } }, scales: { x: { ticks: { maxTicksLimit: 8 } } } } });
+  $("#d-news").innerHTML = (d.news || []).map(n => `<li><a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a><div class="m">${n.sent < 0 ? '<span class="tag neg">negatif</span>' : n.sent > 0 ? '<span class="tag pos">positif</span>' : '<span class="tag">netral</span>'}<span>${esc(n.source || "")}</span><span>${ago(n.published_utc)}</span></div></li>`).join("") || '<p class="empty">Belum ada berita yang menyebut emiten ini</p>';
 }
 
-async function loadLive() {
-  const btn = document.getElementById("live-run");
-  btn.disabled = true;
-  try {
-    const qs = new URLSearchParams();
-    const t = document.getElementById("live-tic").value;
-    if (t) qs.set("ticker", t);
-    if (state.h === "4") qs.set("horizon", "4");
-    if (state.h === "rt") qs.set("model", "realtime");
-    document.querySelectorAll("#sim-box input[data-f]").forEach(i => { if (i.value !== "") qs.set(i.dataset.f, i.value); });
-    const t0 = performance.now();
-    const r = await fetch(API + "predict_live" + (qs.toString() ? "?" + qs : ""));
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-    const sim = d.mode === "simulasi";
-    const badge = document.getElementById("live-badge");
-    badge.textContent = sim ? "skenario" : "langsung";
-    badge.className = "badge live-badge" + (sim ? " sim" : "");
-    document.getElementById("live-info").textContent = `dihitung ${new Date(d.generated_at).toLocaleTimeString("id-ID")} dalam ${Math.round(performance.now() - t0)} ms`;
-    document.querySelector("#tbl-live tbody").innerHTML = d.items.map(x => {
-      const ch = sim && lastLive[x.ticker] && lastLive[x.ticker] !== x.prediction ? "changed" : "";
-      return `<tr>${tic(x.ticker)}<td>${x.fundamental_quarter}</td><td>${x.predicted_quarter}</td><td class="${ch}">${pill(x.prediction)}</td>
-        <td class="num">${pct(x.proba_naik)}</td><td class="num">${pct(x.proba_stabil)}</td><td class="num">${pct(x.proba_turun)}</td>
-        <td class="num">${signed(x.live_features.ret_q, 1, "%")}</td><td class="num">${signed(x.live_features.sent_mean, 2)}</td><td>${x.data_as_of.prices || "–"}</td></tr>`;
-    }).join("");
-    if (!sim) { d.items.forEach(x => (lastLive[x.ticker] = x.prediction)); fillPlaceholders(d.items); }
-    const msgs = [];
-    const stale = d.items.filter(x => x.fundamentals_stale).map(x => x.ticker);
-    if (stale.length) msgs.push(`Laporan keuangan terbaru ${stale.join(", ")} belum terbit, jadi perkiraannya masih untuk kuartal setelah laporan terakhir.`);
-    if (!(d.fitur_live_dipakai || []).length) msgs.push(`Model yang terpilih saat ini hanya memakai rasio keuangan dan efek basis, karena itu yang paling tepat di uji.
-      Data pasar dan berita di tabel ini tampil sebagai konteks, sehingga skenario tidak mengubah perkiraan untuk horizon ini.`);
-    const w = document.getElementById("live-warn"); w.hidden = !msgs.length; w.textContent = msgs.join(" ");
-  } catch (e) { fail("#tbl-live tbody", e, 10); }
-  btn.disabled = false;
+// ------------------------------------------------------------------ KOMPARASI
+function pctRank(r, v) {
+  const vals = (S.sector?.predictions || []).filter(p => p.ratio === r).map(p => p.predicted).sort((a, b) => a - b);
+  if (v == null || !vals.length) return null;
+  const k = vals.filter(x => x <= v).length / vals.length * 100;
+  return r === "der" ? 100 - k : k;
 }
-function fillPlaceholders(items) {
-  const r = items.find(x => x.ticker === (document.getElementById("live-tic").value || "TLKM")) || items[0];
-  if (!r) return;
-  document.querySelectorAll("#sim-box input[data-f]").forEach(i => {
-    const v = r.live_features[i.dataset.f]; i.placeholder = v == null ? "" : `aktual ${r.ticker}: ${num(v, 2)}`;
-  });
+function renderKomparasi() {
+  const sec = S.sector; if (!sec) return;
+  $("#picks").innerHTML = sec.universe.filter(u => u.fund).map(u => `<button class="chip ${S.picks.includes(u.ticker) ? "on" : ""}" data-pick="${u.ticker}">${u.ticker}</button>`).join("");
+  const ds = S.picks.map(t => ({ label: t, data: RK.map(r => pctRank(r, predOf(t, r)?.predicted)), borderColor: info(t).c, backgroundColor: info(t).c + "33", pointRadius: 3 }));
+  chart("c-radar", { type: "radar", data: { labels: RK.map(rlabel), datasets: ds }, options: { maintainAspectRatio: false, scales: { r: { min: 0, max: 100, ticks: { stepSize: 25 } } } } });
+  chart("c-cmp", { type: "bar", data: { labels: RK.map(rlabel), datasets: S.picks.map(t => ({ label: t, data: RK.map(r => predOf(t, r)?.delta ?? null), backgroundColor: info(t).c, borderRadius: 5 })) },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom" } }, scales: { y: { title: { display: true, text: "Δ prediksi (pp; DER dalam x)" } } } } });
+  const sc = sec.scores.filter(s => s.model_score != null);
+  chart("c-scatter", { type: "bubble", data: { datasets: sc.map(s => ({ label: s.ticker, data: [{ x: s.tech_score ?? 0, y: s.model_score, r: 5 + Math.sqrt(s.n_news || 0) * 2 }],
+    backgroundColor: info(s.ticker).c + (info(s.ticker).hl ? "ee" : "77"), borderColor: info(s.ticker).hl ? "#14181f" : "transparent", borderWidth: 2 })) },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.dataset.label}: model ${fmt(c.raw.y, 2)}, teknikal ${fmt(c.raw.x, 2)}` } } },
+      scales: { x: { title: { display: true, text: "Skor teknikal" } }, y: { title: { display: true, text: "Skor prediksi model" } } } },
+    plugins: [{ id: "lbl", afterDatasetsDraw(ch) { const x = ch.ctx; x.font = "600 11px Plus Jakarta Sans"; x.fillStyle = "#14181f";
+      ch.data.datasets.forEach((d, i) => { const m = ch.getDatasetMeta(i).data[0]; if (m) x.fillText(d.label, m.x + 8, m.y - 6); }); } }] });
 }
 
-// ---------------------------------------------------------------- AKURASI
-async function renderAkurasi() {
-  try {
-    const m = await get("metrics" + HQ());
-    const t = m.test || {}, b = m.baselines || {}, wf = m.walk_forward || {};
-    const bars = [["Model terpilih", t.accuracy, t.macro_f1], ["Model v3", (b.model_v3 || {}).accuracy, (b.model_v3 || {}).macro_f1],
-      ["Model awal", (b.model_lama || {}).accuracy, (b.model_lama || {}).macro_f1],
-      ["Cara naif", (b.persistence || {}).accuracy, (b.persistence || {}).macro_f1], ["Tebakan acak", 1 / 3, 1 / 3]].filter(x => x[1] != null);
-    document.getElementById("acc-note").textContent = `${t.n || "?"} tebakan uji, ${(m.test_quarters || []).slice(0, 1)}–${(m.test_quarters || []).slice(-1)}`;
-    draw("ch-compare", { type: "bar", data: { labels: bars.map(x => x[0]), datasets: [{ label: "Akurasi", data: bars.map(x => x[1]),
-        backgroundColor: bars.map((_, i) => (i === 0 ? "#0e6f7a" : "#b9c6c8")), maxBarThickness: 46 }] },
-      options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `Akurasi ${pct(x.raw)} · macro-F1 ${num(bars[x.dataIndex][2])}` } } },
-        scales: { y: { min: 0, max: 1, ticks: { callback: v => v * 100 + "%" } }, x: { grid: { display: false } } } } });
-    if (wf.n_prediksi) document.querySelector("#tab-akurasi .grid2 .note").innerHTML += ` Di seluruh ${wf.n_prediksi} tebakan uji maju-bertahap (${wf.kuartal.join("–")}), model tepat ${pct(wf.accuracy)}.`;
-    const cm = (t.confusion_matrix || {}), L = cm.labels || [], M = cm.matrix || [];
-    const mx = Math.max(1, ...M.flat());
-    document.getElementById("confusion").innerHTML = L.length ? `<table><thead><tr><th></th>${L.map(l => `<th>ditebak ${DIR[l].toLowerCase()}</th>`).join("")}</tr></thead><tbody>${
-      M.map((row, i) => `<tr><th class="rowh">sebenarnya ${DIR[L[i]].toLowerCase()}</th>${row.map((v, j) =>
-        `<td class="${i === j ? "diag" : ""}" style="background:rgba(42,120,214,${(0.06 + 0.5 * v / mx).toFixed(2)})">${v}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="muted">Belum tersedia.</p>`;
-    const fi = (m.feature_importance || []).filter(x => x.feature !== "ticker" && x.importance > 0).slice(0, 10).reverse();
-    const fiBox = document.getElementById("ch-fi").parentElement;
-    fiBox.nextElementSibling?.classList.contains("fi-empty") && fiBox.nextElementSibling.remove();
-    if (!fi.length) fiBox.insertAdjacentHTML("afterend", `<p class="note fi-empty">Tidak ada satu faktor pun yang, kalau diacak, membuat
-      model lebih buruk di kuartal uji. Artinya model ini belum bergantung kuat pada faktor tertentu.</p>`);
-    draw("ch-fi", { type: "bar", data: { labels: fi.map(x => FEAT[x.feature] || x.feature), datasets: [{ data: fi.map(x => Math.max(0, x.importance)),
-        backgroundColor: "#0e6f7a", maxBarThickness: 18 }] },
-      options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false }, plugins: { legend: { display: false },
-        tooltip: { callbacks: { label: x => `penurunan skor bila diacak: ${num(x.raw, 3)}` } } }, scales: { y: { grid: { display: false } } } } });
-  } catch (e) { document.getElementById("confusion").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-
-  try {
-    const d = await get("evaluation" + HQ());
-    document.getElementById("eval-badge").textContent = d.evaluated ? `${d.correct} dari ${d.evaluated} tepat` : "menunggu laporan terbit";
-    const st = { benar: "✔ tepat", salah: "✘ meleset", "menunggu laporan": "⏳ menunggu laporan" };
-    document.querySelector("#tbl-eval tbody").innerHTML = d.items.map(r => `<tr>${tic(r.ticker)}<td>${r.base_quarter}</td><td>${r.predicted_quarter}</td>
-      <td>${pill(r.prediction)}</td><td>${r.actual ? pill(r.actual) : "–"}</td><td>${pctv(r.base_value)} → ${r.actual_value == null ? "?" : pctv(r.actual_value)}</td>
-      <td class="res-${String(r.status).split(" ")[0]}">${st[r.status] || r.status}</td><td>${String(r.generated_at || "").slice(0, 10)}</td></tr>`).join("") ||
-      `<tr><td colspan="8" class="muted">Belum ada riwayat prediksi.</td></tr>`;
-  } catch (e) { fail("#tbl-eval tbody", e, 8); }
-
-  try {
-    const b = (await get("backtest" + HQ())).items;
-    document.querySelector("#tbl-bt tbody").innerHTML = b.map(x => `<tr>${tic(x.ticker)}<td>${x.quarter}</td><td>${x.predicted_quarter}</td>
-      <td>${pill(x.actual)}</td><td>${pill(x.predicted)}</td><td class="${x.correct ? "res-benar" : "res-salah"}">${x.correct ? "✔" : "✘"}</td></tr>`).join("");
-  } catch (e) { fail("#tbl-bt tbody", e, 6); }
-
-  try {
-    const r = await get("retrain_log"), it = r.items;
-    document.getElementById("retrain-count").textContent = `${r.count}× dilatih ulang`;
-    draw("ch-retrain", { type: "bar", data: { labels: it.map((_, i) => `#${i + 1}`), datasets: [
-        { type: "bar", label: "Macro-F1 model", data: it.map(x => x.test_macro_f1), backgroundColor: "#0e6f7a", maxBarThickness: 34 },
-        { type: "line", label: "Cara naif", data: it.map(x => x.baseline_persistence_f1), borderColor: "#c0392b", pointRadius: 3, pointBackgroundColor: "#c0392b" }] },
-      options: { plugins: { tooltip: { callbacks: { title: x => `#${x[0].dataIndex + 1} · ${String(it[x[0].dataIndex].trained_at).slice(0, 16).replace("T", " ")}` } } },
-        scales: { y: { min: 0, max: 1 }, x: { grid: { display: false } } } } });
-    document.querySelector("#tbl-rt tbody").innerHTML = it.map((x, i) => `<tr><td class="num">${i + 1}</td><td>${String(x.trained_at).slice(0, 16).replace("T", " ")}</td>
-      <td>${esc(x.trigger)}</td><td>${esc(String(x.best_model).replace("|", " · "))}</td><td>${x.data_max_quarter}</td>
-      <td class="num">${num(x.test_macro_f1)}</td><td class="num">${pct(x.test_accuracy)}</td></tr>`).reverse().join("");
-  } catch (e) { fail("#tbl-rt tbody", e, 7); }
+// ------------------------------------------------------------------ MODEL
+function renderModel() {
+  const acc = S.sector?.accuracy || [];
+  $("#t-acc").innerHTML = `<thead><tr><th>Rasio</th><th>Model terpilih</th><th class="num">MAE model</th><th class="num">MAE persistence</th><th class="num">Perbaikan</th><th class="num">Ketepatan arah</th><th>Kuartal uji</th></tr></thead><tbody>${acc.map(a => {
+    const imp = a.mae_persistence ? (1 - a.mae_best / a.mae_persistence) * 100 : null;
+    return `<tr><td><b>${a.label}</b></td><td>${a.best || "–"}</td><td class="num">${fmt(a.mae_best, 2)}</td><td class="num">${fmt(a.mae_persistence, 2)}</td><td class="num ${imp > 0 ? "up-t" : ""}">${imp == null ? "–" : sgn(imp, 0) + "%"}</td><td class="num">${a.dir_acc == null ? "–" : fmt(a.dir_acc * 100, 0) + "%"}</td><td>${a.test_quarter || "–"} (n=${a.n_test ?? 0})</td></tr>`;
+  }).join("")}</tbody>`;
+  const m = S.sector?.model || {};
+  $("#acc-note").textContent = `Sumber model: ${S.sector?.model_source === "azure_ml" ? "job Azure ML" : "cadangan di Function"} · run ${m.run_id || "–"} · ${m.n_emiten || 0} emiten, kuartal ${(m.quarters || []).join(", ")}`;
+  chart("c-acc", { type: "bar", data: { labels: acc.map(a => a.label), datasets: [
+    { label: "Model terpilih", data: acc.map(a => a.mae_best), backgroundColor: "#2457d6", borderRadius: 5 },
+    { label: "Persistence", data: acc.map(a => a.mae_persistence), backgroundColor: "#c3cbe0", borderRadius: 5 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom" } }, scales: { y: { title: { display: true, text: "MAE (makin kecil makin baik)" } } } } });
 }
 
-// ---------------------------------------------------------------- ANALISIS
-async function renderAnalisis() {
-  const qs = new URLSearchParams({ ratio: document.getElementById("an-ratio").value, lag: document.getElementById("an-lag").value });
-  const t = document.getElementById("an-tic").value; if (t) qs.set("ticker", t);
-  let a;
-  try { a = await get("analysis?" + qs); } catch (e) { document.getElementById("an-concl").innerHTML = `<li class="err">${esc(e.message)}</li>`; return; }
-  const rg = a.regresi || {}, R = qs.get("ratio").toUpperCase();
-  document.getElementById("r2-hero").innerHTML = rg.ok ? `
-    <div class="r2-step"><b>${num(rg.r2_kontrol)}</b><span>bagian naik-turun ${R} yang terjelaskan tanpa data eksternal (R²)</span></div>
-    <div class="r2-arrow" aria-hidden="true">→</div>
-    <div class="r2-step after"><b>${num(rg.r2_lengkap)}</b><span>setelah data pasar, makro, dan berita dimasukkan</span></div>
-    <div class="r2-step"><b>${rg.p_integrasi < 0.05 ? "signifikan" : rg.p_integrasi < 0.1 ? "lemah" : "tidak signifikan"}</b>
-      <span>uji F, <abbr data-term="pvalue" tabindex="0">p</abbr> = ${num(rg.p_integrasi, 3)}; ${rg.n} observasi</span></div>` : `<p class="muted">Sampel terlalu kecil untuk regresi.</p>`;
-  document.getElementById("an-concl").innerHTML = a.kesimpulan.map(x => `<li>${esc(x)}</li>`).join("");
-
-  const bl = rg.blok || [];
-  draw("ch-blocks", { type: "bar", data: { labels: bl.map(b => b.nama), datasets: [{ label: "ΔR² unik", data: bl.map(b => b.delta_r2_unik),
-      backgroundColor: bl.map(b => (b.p < 0.1 ? "#0e6f7a" : "#b9c6c8")), maxBarThickness: 26 }] },
-    options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false }, plugins: { legend: { display: false },
-      tooltip: { callbacks: { label: x => `ΔR² unik ${num(x.raw, 3)} · p = ${num(bl[x.dataIndex].p, 3)}` } } }, scales: { y: { grid: { display: false } } } } });
-  document.querySelector("#tbl-blocks tbody").innerHTML = bl.map(b => `<tr><td>${b.nama}</td><td class="num">${num(b.delta_r2_unik, 3)}</td>
-    <td class="num">${num(b.delta_r2_sendiri, 3)}</td><td class="num">${num(b.f)}</td><td class="num">${num(b.p, 3)} ${b.sig}</td></tr>`).join("") +
-    (rg.ok ? `<tr><td><b>Ketiganya sekaligus</b></td><td class="num"><b>${num(rg.delta_r2_integrasi, 3)}</b></td><td class="num">–</td>
-      <td class="num">${num(rg.f_integrasi)}</td><td class="num">${num(rg.p_integrasi, 3)} ${rg.sig_integrasi}</td></tr>` : "");
-
-  const corr = a.korelasi.filter(c => c.spearman_rho != null).sort((x, y) => y.spearman_rho - x.spearman_rho);
-  draw("ch-corr", { type: "bar", data: { labels: corr.map(c => c.label), datasets: [{ data: corr.map(c => c.spearman_rho),
-      backgroundColor: corr.map(c => (c.spearman_rho >= 0 ? "#2a78d6" : "#c0392b") + (c.spearman_p < 0.1 ? "" : "55")), maxBarThickness: 16 }] },
-    options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false }, plugins: { legend: { display: false },
-      tooltip: { callbacks: { label: x => `ρ = ${num(x.raw)} · p = ${num(corr[x.dataIndex].spearman_p, 3)} · n = ${corr[x.dataIndex].n}` } } },
-      scales: { x: { min: -0.6, max: 0.6 }, y: { grid: { display: false } } } } });
-  document.querySelector("#tbl-corr tbody").innerHTML = a.korelasi.map(c => `<tr><td><span class="grp">${c.blok_nama}</span></td><td>${c.label}</td>
-    <td class="num">${c.n}</td><td class="num">${num(c.pearson_r)}</td><td class="num">${num(c.spearman_rho)} ${c.sig || ""}</td><td class="num">${num(c.spearman_p, 3)}</td></tr>`).join("");
-
-  const cf = (rg.koefisien || []);
-  draw("ch-coef", { data: { labels: cf.map(c => c.label), datasets: [
-      { type: "bar", label: "Rentang 95%", data: cf.map(c => [c.beta - 1.96 * c.se, c.beta + 1.96 * c.se]), backgroundColor: cf.map(c => (c.p < 0.1 ? "#0e6f7a55" : "#d5dddd")), barThickness: 6, borderRadius: 3 },
-      { type: "line", label: "β", data: cf.map(c => c.beta), showLine: false, pointRadius: 5, pointHoverRadius: 7,
-        pointBackgroundColor: cf.map(c => (c.p < 0.1 ? "#0e6f7a" : "#7c8a90")), pointBorderColor: "#fff", pointBorderWidth: 1.5 }] },
-    options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false },
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => { const c = cf[x.dataIndex]; return `β = ${num(c.beta, 3)} · p = ${num(c.p, 3)} ${c.sig}`; } }, filter: x => x.datasetIndex === 1 } },
-      scales: { y: { grid: { display: false } }, x: { title: { display: true, text: "← menurunkan        β (terstandar)        menaikkan →" } } } } });
-  document.querySelector("#tbl-coef tbody").innerHTML = cf.map(c => `<tr><td>${c.label}</td><td><span class="grp">${c.blok}</span></td>
-    <td class="num">${num(c.beta, 3)} ${c.sig}</td><td class="num">${num(c.se, 3)}</td><td class="num">${num(c.t)}</td><td class="num">${num(c.p, 3)}</td></tr>`).join("");
-  const ex = (rg.dikecualikan || []).map(x => `${x.label} (${x.alasan})`).join("; ");
-  document.getElementById("an-note").textContent = a.catatan + (rg.fixed_effect_emiten ? " Perbedaan rata-rata antaremiten sudah dikendalikan (efek tetap)." : "") + (ex ? ` Tidak dipakai: ${ex}.` : "");
+// ------------------------------------------------------------------ router
+function renderAll() {
+  renderTape(); renderRingkasan();
+  if (S.tab === "prediksi") renderPrediksi();
+  if (S.tab === "leaderboard") renderBoards();
+  if (S.tab === "stream") renderStream();
+  if (S.tab === "detail") renderDetail();
+  if (S.tab === "komparasi") renderKomparasi();
+  if (S.tab === "model") renderModel();
 }
-
-// ---------------------------------------------------------------- PASAR
-async function renderPasar() {
-  try {
-    const all = await Promise.all(["TLKM", "ISAT", "EXCL", "JKSE"].map(t => get(`prices?ticker=${t}&days=1095`).then(d => [t, d.items])));
-    const end = new Date(Math.max(...all.flatMap(([, it]) => it.map(x => +new Date(x.date)))));
-    const start = new Date(end - state.pxDays * 864e5);
-    const series = all.map(([t, it]) => [t, it.filter(x => new Date(x.date) >= start)]);
-    const dates = [...new Set(series.flatMap(([, it]) => it.map(x => String(x.date).slice(0, 10))))].sort();
-    draw("ch-price", { type: "line", data: { labels: dates, datasets: series.map(([t, it]) => {
-        const base = it.length ? it[0].close : 1, m = Object.fromEntries(it.map(x => [String(x.date).slice(0, 10), x.close / base * 100]));
-        return { label: CO[t].name, data: dates.map(d => m[d] ?? null), borderColor: CO[t].c, backgroundColor: CO[t].c, borderWidth: t === "JKSE" ? 1.5 : 2, spanGaps: true };
-      }) }, options: { plugins: { tooltip: { callbacks: { label: x => `${x.dataset.label}: ${num(x.raw, 1)}` } } },
-        scales: { x: { ticks: { maxTicksLimit: 8 }, grid: { display: false } } } } });
-    document.querySelector("#tbl-px tbody").innerHTML = series.map(([t, it]) => {
-      const f = it[0] || {}, l = it[it.length - 1] || {};
-      return `<tr>${tic(t, t === "JKSE" ? "IHSG" : t)}<td class="num">${Number(l.close || 0).toLocaleString("id-ID")}</td>
-        <td class="num">${signed((l.close / f.close - 1) * 100, 1, "%")}</td><td>${String(l.date || "").slice(0, 10)}</td></tr>`;
-    }).join("");
-  } catch (e) { fail("#tbl-px tbody", e, 4); }
-
-  try {
-    const r = (await get("ratios")).items, qs = [...new Set(r.map(x => x.quarter))].sort();
-    draw("ch-sent", { type: "line", data: { labels: qs, datasets: TICKS.map(t => ({ label: CO[t].name, borderColor: CO[t].c, backgroundColor: CO[t].c, spanGaps: true,
-        data: qs.map(q => { const x = r.find(y => y.ticker === t && y.quarter === q); return x && x.sent_n > 0 ? x.sent_mean : null; }) })) },
-      options: { plugins: { tooltip: { callbacks: { label: x => `${x.dataset.label}: ${num(x.raw)}` } } }, scales: { y: { min: -1, max: 1 }, x: { grid: { display: false } } } } });
-    const q1 = qs.map(q => r.find(y => y.quarter === q && y.bi_rate != null) || r.find(y => y.quarter === q) || {});
-    draw("ch-macro", { type: "line", data: { labels: qs, datasets: [
-        { label: "BI-Rate", data: q1.map(x => x.bi_rate ?? null), borderColor: "#0e6f7a", backgroundColor: "#0e6f7a", stepped: true, spanGaps: true },
-        { label: "Inflasi tahunan", data: q1.map(x => x.inflation_yoy ?? null), borderColor: "#6250d6", backgroundColor: "#6250d6", spanGaps: true }] },
-      options: { plugins: { tooltip: { callbacks: { label: x => `${x.dataset.label}: ${num(x.raw)}%` } } }, scales: { y: pctAxis, x: { grid: { display: false } } } } });
-    draw("ch-fx", { type: "line", data: { labels: qs, datasets: [{ label: "USD/IDR", data: q1.map(x => x.usd_idr_avg ?? null), borderColor: "#16242b", spanGaps: true }] },
-      options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `Rp${Math.round(x.raw).toLocaleString("id-ID")}` } } },
-        scales: { y: { ticks: { callback: v => v.toLocaleString("id-ID") } }, x: { grid: { display: false } } } } });
-  } catch (e) { console.warn(e); }
+function go(tab) {
+  S.tab = tab;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll(".tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + tab));
+  history.replaceState(null, "", "#" + tab); renderAll();
 }
-
-// ---------------------------------------------------------------- TENTANG
-function renderTentang() {
-  document.getElementById("profiles").innerHTML = TICKS.map(t => `<div class="profile">${logo(t)}
-    <div><b>${CO[t].full}</b><p>${CO[t].desc}</p></div></div>`).join("");
-  document.getElementById("glossary").innerHTML = Object.values(GLOSS).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
-}
-
-// ---------------------------------------------------------------- navigasi & interaksi
-const RENDER = { ringkasan: renderRingkasan, prediksi: renderPrediksi, akurasi: renderAkurasi, analisis: renderAnalisis, pasar: renderPasar, tentang: renderTentang };
-function showTab(name, push = true) {
-  state.tab = name;
-  document.querySelectorAll(".tabs [role=tab]").forEach(b => {
-    const on = b.id === "t-" + name; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1;
-    document.getElementById(b.getAttribute("aria-controls")).hidden = !on;
-  });
-  if (push) history.replaceState(null, "", "#" + name);
-  RENDER[name]();
-}
-function segment(id, attr, onChange) {
-  const g = document.getElementById(id) || document.querySelector(id);
-  g.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
-    g.querySelectorAll("button").forEach(x => x.setAttribute("aria-checked", x === b));
-    onChange(b.dataset[attr]);
-  }));
-}
-function setupTips() {
-  const tip = document.getElementById("tip");
-  document.querySelectorAll("abbr[data-term]").forEach(a => a.setAttribute("tabindex", "0"));
-  const show = e => {
-    const a = e.target.closest("abbr[data-term]"); if (!a) return;
-    const g = GLOSS[a.dataset.term]; if (!g) return;
-    tip.innerHTML = `<b>${g[0]}</b>${g[1]}`; tip.hidden = false;
-    const r = a.getBoundingClientRect(), w = Math.min(320, innerWidth - 20);
-    tip.style.left = Math.max(10, Math.min(r.left, innerWidth - w - 10)) + "px";
-    tip.style.top = (r.bottom + 8 + 120 > innerHeight ? r.top - tip.offsetHeight - 8 : r.bottom + 8) + "px";
-  };
-  const hide = e => { if (e.target.closest && e.target.closest("abbr[data-term]")) tip.hidden = true; };
-  document.addEventListener("mouseover", show); document.addEventListener("focusin", show);
-  document.addEventListener("mouseout", hide); document.addEventListener("focusout", hide);
-}
-
-function init() {
-  document.querySelectorAll(".tabs [role=tab]").forEach(b => b.addEventListener("click", () => showTab(b.id.slice(2))));
-  document.querySelector(".tabs").addEventListener("keydown", e => {
-    if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
-    const tabs = [...document.querySelectorAll(".tabs [role=tab]:not([hidden])")], i = tabs.findIndex(b => b.getAttribute("aria-selected") === "true");
-    const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; n.focus(); n.click();
-  });
-  segment(".horizon .seg", "h", h => { state.h = h; lastLive = {}; RENDER[state.tab](); });
-  segment("hist-ratio", "r", r => { state.histRatio = r; get("ratios").then(renderHist); });
-  segment("px-range", "d", d => { state.pxDays = +d; renderPasar(); });
-  ["an-ratio", "an-lag", "an-tic"].forEach(id => (document.getElementById(id).onchange = renderAnalisis));
-  document.querySelectorAll("[data-tab]").forEach(a => (a.onclick = e => { e.preventDefault(); showTab(a.dataset.tab); window.scrollTo(0, 0); }));
-  document.getElementById("live-run").onclick = loadLive;
-  document.getElementById("live-tic").onchange = loadLive;
-  document.querySelectorAll("#sim-box input[data-f]").forEach(i => (i.onchange = loadLive));
-  document.getElementById("sim-reset").onclick = () => { document.querySelectorAll("#sim-box input[data-f]").forEach(i => (i.value = "")); loadLive(); };
-  document.getElementById("live-auto").onchange = e => { clearInterval(liveTimer); if (e.target.checked) liveTimer = setInterval(loadLive, 60000); };
-  setupTips();
-  loadStatus();
-  // Real-time: muat ulang otomatis tiap 5 menit (server juga meng-cache data sumber 5 menit).
-  setInterval(() => {
-    if (!RT() || document.hidden || !["ringkasan", "prediksi"].includes(state.tab)) return;
-    state.rtTick++;
-    RENDER[state.tab]();
-  }, 300000);
-  const start = (location.hash || "").slice(1);
-  showTab(RENDER[start] ? start : "ringkasan", false);
-}
-init();
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-tab]"); if (b) return go(b.dataset.tab);
+  const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); return go(g.dataset.go); }
+  const s = e.target.closest("[data-seg]"); if (s) { S.seg = s.dataset.seg; return renderPrediksi(); }
+  const r = e.target.closest("tr[data-t]"); if (r) { S.emiten = r.dataset.t; return go("detail"); }
+  const p = e.target.closest("[data-pick]"); if (p) { const t = p.dataset.pick; S.picks = S.picks.includes(t) ? S.picks.filter(x => x !== t) : [...S.picks, t].slice(-5); return renderKomparasi(); }
+});
+$("#sort-pred").addEventListener("change", e => { S.sort = e.target.value; renderPrediksi(); });
+$("#sel-emiten").addEventListener("change", e => { S.emiten = e.target.value; renderDetail(); });
+$("#sel-ratio").addEventListener("change", e => { S.ratio = e.target.value; renderDetail(); });
+$("#auto").addEventListener("change", schedule);
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== S.tab && document.getElementById("tab-" + h)) go(h); });
+const start = (location.hash || "").slice(1);
+if (start && document.getElementById("tab-" + start)) go(start);
+refresh(true); schedule();
