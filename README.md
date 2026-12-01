@@ -116,13 +116,15 @@ make cost      # cek biaya & resource berisiko
 
 ## Modul Sektor & Dashboard Dinamis (TeleProfit Radar)
 
+> Logo 20 emiten diunduh saat deploy oleh `infra/96_logos.sh` (`make logos`) ke `web/logo/`; bila gagal, dashboard menampilkan lencana ticker.
+
 Pengembangan dari model utama (TLKM/ISAT/EXCL, ROE 10 tahun) menjadi **20 emiten telekomunikasi** dan **6 rasio**
 (ROE, ROA, NPM, EBITDA margin, OPM, DER), ditambah **data stream global** dan **risiko geopolitik**.
 
 | Lapisan | Isi |
 |---|---|
 | Sumber batch | Yahoo Finance fundamentals-timeseries (laporan kuartalan 18 emiten), harga harian 2 tahun (spark, 20 simbol/permintaan) |
-| Sumber stream | 34 simbol: 15 indeks (S&P 500, Nasdaq, Dow, SOX, Nikkei, Hang Seng, Shanghai, KOSPI, STI, Sensex, FTSE, DAX, ASX, IHSG), emas, perak, WTI, Brent, gas, tembaga, gandum, USD/EUR/SGD/CNY/JPY-IDR, DXY, US10Y, VIX, ETF pertahanan, Bitcoin; Google News 10 topik geopolitik |
+| Sumber stream | 33 simbol: 15 indeks (IHSG, S&P 500, Nasdaq Composite, Nasdaq 100, Dow, SOX, Nikkei, Hang Seng, Shanghai, KOSPI, STI, Sensex, FTSE, DAX, ASX), ETF teknologi XLK, emas, perak, WTI, Brent, gas, tembaga, gandum, USD/EUR/SGD/CNY/JPY-IDR, DXY, US10Y, VIX, ETF pertahanan, Bitcoin; Google News 10 topik geopolitik |
 | Bobot perang | Tiap simbol punya bobot keterkaitan perang `w` dan arah dampak `s` (`functions/tcba/sector_config.py`); kata kunci perang membobot judul berita |
 | Indeks Risiko Geopolitik | 50% berita 48 jam (volume × bobot topik × kata perang) + 50% pasar (VIX, minyak, emas, ETF pertahanan, DXY) |
 | Model | `aml/src/train_sector.py` di Azure ML: persistence vs mean-revert vs Ridge panel (fitur rasio + pasar + stream global), uji maju-bertahap, pilih MAE terkecil per rasio |
