@@ -113,3 +113,24 @@ make cost      # cek biaya & resource berisiko
 | `data_templates/` | Template CSV laporan keuangan, BI rate, inflasi |
 | `sql/` | View Synapse serverless (opsional) |
 | `tests/` | Pytest |
+
+## Modul Sektor & Dashboard Dinamis (TeleProfit Radar)
+
+Pengembangan dari model utama (TLKM/ISAT/EXCL, ROE 10 tahun) menjadi **20 emiten telekomunikasi** dan **6 rasio**
+(ROE, ROA, NPM, EBITDA margin, OPM, DER), ditambah **data stream global** dan **risiko geopolitik**.
+
+| Lapisan | Isi |
+|---|---|
+| Sumber batch | Yahoo Finance fundamentals-timeseries (laporan kuartalan 18 emiten), harga harian 2 tahun (spark, 20 simbol/permintaan) |
+| Sumber stream | 34 simbol: 15 indeks (S&P 500, Nasdaq, Dow, SOX, Nikkei, Hang Seng, Shanghai, KOSPI, STI, Sensex, FTSE, DAX, ASX, IHSG), emas, perak, WTI, Brent, gas, tembaga, gandum, USD/EUR/SGD/CNY/JPY-IDR, DXY, US10Y, VIX, ETF pertahanan, Bitcoin; Google News 10 topik geopolitik |
+| Bobot perang | Tiap simbol punya bobot keterkaitan perang `w` dan arah dampak `s` (`functions/tcba/sector_config.py`); kata kunci perang membobot judul berita |
+| Indeks Risiko Geopolitik | 50% berita 48 jam (volume × bobot topik × kata perang) + 50% pasar (VIX, minyak, emas, ETF pertahanan, DXY) |
+| Model | `aml/src/train_sector.py` di Azure ML: persistence vs mean-revert vs Ridge panel (fitur rasio + pasar + stream global), uji maju-bertahap, pilih MAE terkecil per rasio |
+| API | `/api/sector`, `/api/sector_detail?ticker=`, `/api/stream` (cache 5 menit), `/api/sector_accuracy`; job `POST /api/sector_ingest`, `POST /api/sector_retrain` |
+| Jadwal | ingest tiap hari kerja 18.15 WIB (retrain otomatis bila ada kuartal baru), retrain tiap Sabtu 08.00 WIB |
+| Dashboard | `web/index.html` (dashboard lama: `web/klasik.html`) — auto-refresh 60 detik |
+
+Deploy: `make deploy-func && make sector`. Tes lokal tanpa internet: `TCBA_SECTOR_OFFLINE=1` (fixture `sector_fixtures.py`, **data contoh**).
+
+Keterbatasan: sumber otomatis hanya menyediakan ±5 kuartal per emiten, jadi data latih masih kecil; bobot stream & geopolitik
+adalah asumsi analis (ditampilkan di dashboard), bukan hasil latih. Riwayat bertambah tiap kuartal karena Silver digabung, bukan ditimpa.
