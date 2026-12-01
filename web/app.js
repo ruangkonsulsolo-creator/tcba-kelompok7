@@ -146,9 +146,10 @@ function renderPerf() {
       data = Array.from({ length: n }, (_, i) => ser.reduce((acc, a) => acc + a[a.length - n + i] / a[a.length - n] * 100, 0) / ser.length);
       labels = data.map((_, i) => i === n - 1 ? "kini" : `${Math.round((n - 1 - i) / 2)} jam`);
     }
-    lab = `Indeks saham telko sama-bobot · ${ser.length} emiten · 5 hari`;
+    const jam = isFinite(n) ? Math.round((n - 1) / 2) : 0;
+    lab = `Indeks saham telko sama-bobot · ${ser.length} emiten · ${jam} jam perdagangan terakhir`;
     const last = data[data.length - 1]; val = last ? fmt(last, 2) : "–";
-    sub = last ? `${last >= 100 ? "↑" : "↓"} ${fmt(Math.abs(last - 100), 2)}% vs 5 hari lalu` : "";
+    sub = last ? `${last >= 100 ? "↑" : "↓"} ${fmt(Math.abs(last - 100), 2)}% vs ${jam} jam perdagangan lalu` : "";
   }
   $("#perf-l").textContent = lab; $("#perf-v").textContent = val; $("#perf-c").innerHTML = sub;
   const col = S.perf === "irg" ? "#dc2626" : "#4f46e5";
