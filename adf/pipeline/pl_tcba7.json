@@ -1,5 +1,5 @@
 {
-  "description": "Pipeline tunggal TCBA Kelompok 7 (20 emiten telko): Bronze -> Silver -> Gold -> [retrain Azure ML bila retrain=true, tunggu selesai] -> Scoring prediksi 6 rasio.",
+  "description": "Pipeline tunggal TCBA Kelompok 7 (20 emiten telko): Ingest (Yahoo Finance, Google News) -> Bronze -> Silver -> Gold -> [retrain Azure ML bila retrain=true, tunggu selesai] -> Scoring prediksi 6 rasio.",
   "folder": {
     "name": "TCBA7"
   },
@@ -25,7 +25,7 @@
   },
   "activities": [
     {
-      "name": "1_Bronze",
+      "name": "1_Ingest_ke_Bronze",
       "type": "AzureFunctionActivity",
       "linkedServiceName": {
         "referenceName": "ls_func",
@@ -48,7 +48,7 @@
       "dependsOn": []
     },
     {
-      "name": "2_Silver",
+      "name": "2_Bronze_ke_Silver",
       "type": "AzureFunctionActivity",
       "linkedServiceName": {
         "referenceName": "ls_func",
@@ -70,7 +70,7 @@
       },
       "dependsOn": [
         {
-          "activity": "1_Bronze",
+          "activity": "1_Ingest_ke_Bronze",
           "dependencyConditions": [
             "Succeeded"
           ]
@@ -78,7 +78,7 @@
       ]
     },
     {
-      "name": "3_Gold",
+      "name": "3_Silver_ke_Gold",
       "type": "AzureFunctionActivity",
       "linkedServiceName": {
         "referenceName": "ls_func",
@@ -100,7 +100,7 @@
       },
       "dependsOn": [
         {
-          "activity": "2_Silver",
+          "activity": "2_Bronze_ke_Silver",
           "dependencyConditions": [
             "Succeeded"
           ]
@@ -112,7 +112,7 @@
       "type": "SetVariable",
       "dependsOn": [
         {
-          "activity": "3_Gold",
+          "activity": "3_Silver_ke_Gold",
           "dependencyConditions": [
             "Succeeded"
           ]
@@ -280,7 +280,7 @@
       }
     },
     {
-      "name": "5_Scoring",
+      "name": "5_Scoring_Prediksi",
       "type": "AzureFunctionActivity",
       "linkedServiceName": {
         "referenceName": "ls_func",
