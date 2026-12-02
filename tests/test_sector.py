@@ -119,3 +119,13 @@ def test_scoring_muat_pickle_dari_skrip_aml(tmp_path):
                    capture_output=True)
     sc = sector.stage_score(lk)
     assert sc["status"] == "ok" and sc["rows"] > 0
+
+
+def test_job_status_dari_metrics(tmp_path, monkeypatch):
+    lk = Lake(mode="local", root=str(tmp_path))
+    monkeypatch.setattr(sector, "Lake", lambda: lk)
+    assert sector.job_status("job_a")["done"] is False
+    lk.write_json("gold", "sector/ml/metrics.json", {"run_id": "job_b"})
+    assert sector.job_status("job_a")["done"] is False
+    lk.write_json("gold", "sector/ml/metrics.json", {"run_id": "job_a", "trained_at": "x"})
+    assert sector.job_status("job_a")["done"] is True

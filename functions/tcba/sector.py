@@ -468,15 +468,17 @@ def submit_retrain(trigger: str = "manual") -> dict:
 
 
 def job_status(name: str) -> dict:
-    """Status job Azure ML (dipakai aktivitas Until di ADF untuk menunggu pelatihan selesai sebelum scoring)."""
-    from azure.ai.ml import MLClient
-    from azure.identity import DefaultAzureCredential
-    ml = MLClient(DefaultAzureCredential(exclude_interactive_browser_credential=True),
-                  os.environ["AML_SUBSCRIPTION_ID"], os.environ["AML_RESOURCE_GROUP"], os.environ["AML_WORKSPACE"])
-    st = ml.jobs.get(name).status
-    done = st in ("Completed", "Failed", "Canceled", "NotResponding")
-    return {"job": "sector_job_status", "status": "failed" if st in ("Failed", "Canceled") else "ok",
-            "aml_job_name": name, "aml_status": st, "done": done}
+    """Apakah job Azure ML `name` sudah selesai? (dipakai aktivitas Until di ADF sebelum scoring).
+
+    Dicek dari hasil job di Gold: train_sector.py menulis metrics.json dengan run_id = nama job.
+    Cara ini ringan (tanpa SDK azure-ai-ml yang berat di Function) dan langsung memastikan
+    keluaran model sudah tersedia untuk tahap scoring. Bila job gagal, Until berhenti oleh batas waktunya.
+    """
+    lake = Lake()
+    m = lake.read_json(G, "sector/ml/metrics.json") if lake.exists(G, "sector/ml/metrics.json") else {}
+    done = bool(name) and m.get("run_id") == name
+    return {"job": "sector_job_status", "status": "ok", "aml_job_name": name, "done": done,
+            "model_run": m.get("run_id"), "trained_at": m.get("trained_at")}
 
 
 # =============================================================== teknikal & berita per emiten
