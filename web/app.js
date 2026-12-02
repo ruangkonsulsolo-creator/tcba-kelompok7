@@ -22,7 +22,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const ago = iso => { if (!iso) return ""; const m = (Date.now() - new Date(iso)) / 60000; return m < 60 ? `${Math.max(1, m | 0)} mnt lalu` : m < 1440 ? `${(m / 60) | 0} jam lalu` : `${(m / 1440) | 0} hari lalu`; };
 
 async function get(path) {
-  const r = await fetch(API + path, { cache: "no-store" });
+  const r = await tcbaFetch(API + path, { cache: "no-store" });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;

@@ -1,0 +1,39 @@
+{
+  "type": "ScheduleTrigger",
+  "description": "Senin-Jumat 18:15 WIB: ingest Bronze->Silver->Gold lalu scoring dengan model terakhir (tanpa retrain)",
+  "typeProperties": {
+    "recurrence": {
+      "frequency": "Week",
+      "interval": 1,
+      "startTime": "__START__",
+      "timeZone": "SE Asia Standard Time",
+      "schedule": {
+        "weekDays": [
+          "Monday",
+          "Tuesday",
+          "Wednesday",
+          "Thursday",
+          "Friday"
+        ],
+        "hours": [
+          18
+        ],
+        "minutes": [
+          15
+        ]
+      }
+    }
+  },
+  "pipelines": [
+    {
+      "pipelineReference": {
+        "referenceName": "pl_tcba7",
+        "type": "PipelineReference"
+      },
+      "parameters": {
+        "retrain": false,
+        "trigger": "harian"
+      }
+    }
+  ]
+}

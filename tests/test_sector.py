@@ -76,3 +76,30 @@ def test_outlier_batas_dari_data_latih_saja():
     res = T.train_ratio(feat, "roe")
     assert res["test_quarter"] == "2026Q2"
     assert res["eval"]["persistence"]["n"] == 11
+
+
+def test_pipeline_tunggal_bertahap(tmp_path):
+    """Urutan pl_tcba7: Bronze -> Silver -> Gold -> (model dari 'Azure ML') -> Scoring harian."""
+    import io
+    import joblib
+    lk = Lake(mode="local", root=str(tmp_path))
+    b = sector.stage_bronze(lk)
+    assert b["status"] == "ok" and b["bronze_files"] > 0
+    assert lk.read_json("bronze", sector.MANIFEST)["stamp"] == b["stamp"]
+    s = sector.stage_silver(lk)
+    assert s["status"] == "ok" and s["rows_fundamentals"] > 0
+    g = sector.stage_gold(lk)
+    assert g["status"] == "ok" and g["emiten"] == len(C.FUND_TICKERS)
+    # tanpa model -> scoring dilewati (bukan gagal)
+    assert sector.stage_score(lk)["status"] == "skipped"
+    # simulasikan keluaran job Azure ML (model.pkl di Gold), lalu scoring harian memakai model itu
+    sector._aml_paths()
+    import train_sector
+    feat = lk.read_parquet("gold", "sector/features/features.parquet")
+    res = train_sector.run(feat, "uji")
+    buf = io.BytesIO(); joblib.dump(res["bundle"], buf)
+    lk.write_bytes("gold", "sector/ml/model.pkl", buf.getvalue())
+    sc = sector.stage_score(lk)
+    assert sc["status"] == "ok" and sc["rows"] > 0 and sc["model_run"] == res["bundle"]["run_id"]
+    pred = lk.read_parquet("gold", "sector/ml/predictions.parquet")
+    assert set(pred["ratio"]) == set(C.RATIOS) and (pred["scored_by"] == "pipeline_harian").all()

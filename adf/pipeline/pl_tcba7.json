@@ -1,0 +1,317 @@
+{
+  "description": "Pipeline tunggal TCBA Kelompok 7 (20 emiten telko): Bronze -> Silver -> Gold -> [retrain Azure ML bila retrain=true, tunggu selesai] -> Scoring prediksi 6 rasio.",
+  "folder": {
+    "name": "TCBA7"
+  },
+  "parameters": {
+    "retrain": {
+      "type": "bool",
+      "defaultValue": false
+    },
+    "trigger": {
+      "type": "string",
+      "defaultValue": "manual"
+    }
+  },
+  "variables": {
+    "done": {
+      "type": "Boolean",
+      "defaultValue": false
+    },
+    "job": {
+      "type": "String",
+      "defaultValue": ""
+    }
+  },
+  "activities": [
+    {
+      "name": "1_Bronze",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:04:00",
+        "retry": 2,
+        "retryIntervalInSeconds": 60,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_bronze",
+        "method": "POST",
+        "body": {
+          "value": "{\"range\":\"2y\"}",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": []
+    },
+    {
+      "name": "2_Silver",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:04:00",
+        "retry": 1,
+        "retryIntervalInSeconds": 60,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_silver",
+        "method": "POST",
+        "body": {
+          "value": "{}",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": [
+        {
+          "activity": "1_Bronze",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3_Gold",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:04:00",
+        "retry": 1,
+        "retryIntervalInSeconds": 60,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_gold",
+        "method": "POST",
+        "body": {
+          "value": "{}",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": [
+        {
+          "activity": "2_Silver",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4a_SiapLatih",
+      "type": "SetVariable",
+      "dependsOn": [
+        {
+          "activity": "3_Gold",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ],
+      "typeProperties": {
+        "variableName": "done",
+        "value": {
+          "value": "@not(pipeline().parameters.retrain)",
+          "type": "Expression"
+        }
+      }
+    },
+    {
+      "name": "4b_PerluRetrain",
+      "type": "IfCondition",
+      "dependsOn": [
+        {
+          "activity": "4a_SiapLatih",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ],
+      "typeProperties": {
+        "expression": {
+          "value": "@pipeline().parameters.retrain",
+          "type": "Expression"
+        },
+        "ifTrueActivities": [
+          {
+            "name": "KirimJobAzureML",
+            "type": "AzureFunctionActivity",
+            "linkedServiceName": {
+              "referenceName": "ls_func",
+              "type": "LinkedServiceReference"
+            },
+            "policy": {
+              "timeout": "0.00:04:00",
+              "retry": 1,
+              "retryIntervalInSeconds": 60,
+              "secureOutput": false
+            },
+            "typeProperties": {
+              "functionName": "sector_retrain",
+              "method": "POST",
+              "body": {
+                "value": "@json(concat('{\"trigger\":\"', pipeline().parameters.trigger, '\"}'))",
+                "type": "Expression"
+              }
+            },
+            "dependsOn": []
+          },
+          {
+            "name": "SimpanNamaJob",
+            "type": "SetVariable",
+            "dependsOn": [
+              {
+                "activity": "KirimJobAzureML",
+                "dependencyConditions": [
+                  "Succeeded"
+                ]
+              }
+            ],
+            "typeProperties": {
+              "variableName": "job",
+              "value": {
+                "value": "@activity('KirimJobAzureML').output.aml_job_name",
+                "type": "Expression"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "4c_TungguPelatihan",
+      "type": "Until",
+      "dependsOn": [
+        {
+          "activity": "4b_PerluRetrain",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ],
+      "typeProperties": {
+        "expression": {
+          "value": "@variables('done')",
+          "type": "Expression"
+        },
+        "timeout": "0.01:00:00",
+        "activities": [
+          {
+            "name": "MasihBerjalan",
+            "type": "IfCondition",
+            "dependsOn": [],
+            "typeProperties": {
+              "expression": {
+                "value": "@not(variables('done'))",
+                "type": "Expression"
+              },
+              "ifTrueActivities": [
+                {
+                  "name": "Jeda60Detik",
+                  "type": "Wait",
+                  "dependsOn": [],
+                  "typeProperties": {
+                    "waitTimeInSeconds": 60
+                  }
+                },
+                {
+                  "name": "CekStatusJob",
+                  "type": "AzureFunctionActivity",
+                  "linkedServiceName": {
+                    "referenceName": "ls_func",
+                    "type": "LinkedServiceReference"
+                  },
+                  "policy": {
+                    "timeout": "0.00:02:00",
+                    "retry": 0,
+                    "retryIntervalInSeconds": 60,
+                    "secureOutput": false
+                  },
+                  "typeProperties": {
+                    "functionName": "sector_job_status",
+                    "method": "POST",
+                    "body": {
+                      "value": "@json(concat('{\"name\":\"', variables('job'), '\"}'))",
+                      "type": "Expression"
+                    }
+                  },
+                  "dependsOn": [
+                    {
+                      "activity": "Jeda60Detik",
+                      "dependencyConditions": [
+                        "Succeeded"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "name": "PerbaruiStatus",
+                  "type": "SetVariable",
+                  "dependsOn": [
+                    {
+                      "activity": "CekStatusJob",
+                      "dependencyConditions": [
+                        "Succeeded"
+                      ]
+                    }
+                  ],
+                  "typeProperties": {
+                    "variableName": "done",
+                    "value": {
+                      "value": "@activity('CekStatusJob').output.done",
+                      "type": "Expression"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "5_Scoring",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:04:00",
+        "retry": 1,
+        "retryIntervalInSeconds": 60,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_score",
+        "method": "POST",
+        "body": {
+          "value": "{}",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": [
+        {
+          "activity": "4c_TungguPelatihan",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ]
+    }
+  ],
+  "annotations": [
+    "tcba7",
+    "pipeline-utama"
+  ]
+}

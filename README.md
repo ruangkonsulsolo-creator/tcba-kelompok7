@@ -90,7 +90,7 @@ make cost      # cek biaya & resource berisiko
 - **Akurasi jujur**: tab Akurasi pada mode Real-time menampilkan model real-time dibanding model v3.
 - Offline/tes: `TCBA_REALTIME_FETCH=0` (pakai Silver saja). `make gold-now`, `make retrain-now`.
 
-## API untuk dashboard / Power BI (GET, tanpa key)
+## API untuk dashboard / Power BI (GET, wajib token `x-functions-key`; hanya /api/health publik)
 | Endpoint | Isi |
 |---|---|
 | `/api/predictions?horizon=1\|4` | prediksi batch hasil retrain terakhir (1 = kuartal depan, 4 = tahun depan) |
@@ -136,3 +136,25 @@ Deploy: `make deploy-func && make sector`. Tes lokal tanpa internet: `TCBA_SECTO
 
 Keterbatasan: sumber otomatis hanya menyediakan ±5 kuartal per emiten, jadi data latih masih kecil; bobot stream & geopolitik
 adalah asumsi analis (ditampilkan di dashboard), bukan hasil latih. Riwayat bertambah tiap kuartal karena Silver digabung, bukan ditimpa.
+
+## Pipeline tunggal & token akses (revisi setelah presentasi, Des 2026)
+
+**Satu pipeline ADF `pl_tcba7`** (folder `TCBA7`), setiap tahap terlihat sebagai aktivitas sendiri:
+
+```
+1_Bronze -> 2_Silver -> 3_Gold -> 4a_SiapLatih -> 4b_PerluRetrain (If retrain) -> 4c_TungguPelatihan (Until job Azure ML selesai) -> 5_Scoring
+```
+
+| Trigger | Jadwal | retrain |
+|---|---|---|
+| `tr_tcba7_harian` | Senin–Jumat 18:15 WIB | false → scoring harian dengan model terakhir |
+| `tr_tcba7_retrain_mingguan` | Sabtu 08:00 WIB | **true** (trigger retrain terpisah) |
+| `tr_tcba7_retrain_laporan` | file baru di `bronze/manual/fundamentals/` | **true** (trigger retrain terpisah) |
+
+Pipeline & trigger versi lama dihentikan dan dipindah ke folder `arsip_v1 (nonaktif)`. Pasang: `make pipeline`
+(`UJI_RETRAIN=1 make pipeline` untuk uji jalan dengan retrain).
+
+**Token akses API.** Semua endpoint data memakai function key (header `x-functions-key`). Dashboard meminta token
+sekali lalu menyimpannya di browser; token tidak ditulis di kode web. Token dibuat per orang dan bisa dicabut:
+`make akses` (atau `TOKEN_NAMES="dosen raihan" make akses`). Skrip yang sama membatasi jumlah instance Function App
+dan, dengan `ADF_MEMBER=email`, mengundang anggota tim serta memberi peran *Data Factory Contributor*.

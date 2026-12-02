@@ -33,6 +33,8 @@ retrain-now:  ; bash infra/93_retrain_now.sh     ## retrain Azure ML lewat Funct
 sector:       ; bash infra/94_sector.sh          ## modul sektor: ingest 20 emiten + retrain AML + unggah dashboard
 sector-adf:   ; bash infra/95_sector_adf.sh      ## modul sektor di Data Factory: pipeline + trigger jadwal/event, uji jalan
 logos:   ; bash infra/96_logos.sh       ## unduh logo 20 emiten ke web/logo/
+pipeline:     ; bash infra/97_pipeline_tunggal.sh ## SATU pipeline ADF pl_tcba7 (Bronze->Silver->Gold->[retrain]->Scoring) + trigger
+akses:        ; bash infra/98_akses_token.sh    ## token API per orang, batas skala Function, akses ADF anggota
 
 retrain:          ## retrain manual di Azure ML
 	. config/project.env; . config/.state.env; az ml job create -f aml/job_train.yml -g $$RG -w mlw-$$PREFIX-$$SUFFIX --set inputs.trigger=manual
