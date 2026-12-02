@@ -1,0 +1,24 @@
+{
+  "type": "BlobEventsTrigger",
+  "description": "TRIGGER RETRAIN: file laporan keuangan baru di bronze/manual/fundamentals/ -> ingest + retrain + scoring",
+  "typeProperties": {
+    "blobPathBeginsWith": "/bronze/blobs/manual/fundamentals/",
+    "ignoreEmptyBlobs": true,
+    "scope": "__LAKE_ID__",
+    "events": [
+      "Microsoft.Storage.BlobCreated"
+    ]
+  },
+  "pipelines": [
+    {
+      "pipelineReference": {
+        "referenceName": "pl_tcba7",
+        "type": "PipelineReference"
+      },
+      "parameters": {
+        "retrain": true,
+        "trigger": "laporan_baru"
+      }
+    }
+  ]
+}

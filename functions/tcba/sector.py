@@ -216,76 +216,133 @@ def _merge(lake: Lake, path: str, new: pd.DataFrame, keys: list[str]) -> pd.Data
     return df
 
 
-def ingest(lake: Lake, years: str = "2y") -> dict:
-    day = dt.datetime.utcnow().strftime("%Y-%m-%d")
-    stamp = dt.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
-    out = {"job": "sector_ingest", "status": "ok", "errors": []}
-    # 1) laporan kuartalan
-    funds = []
-    for t in C.FUND_TICKERS:
+MANIFEST = "sector/_runs/latest.json"   # daftar file Bronze dari run terakhir (dibaca tahap Silver)
+
+
+def stage_bronze(lake: Lake, years: str = "2y") -> dict:
+    """Tahap 1 pipeline: ambil semua sumber batch dan simpan APA ADANYA di Bronze (tanpa olah)."""
+    now = dt.datetime.utcnow()
+    day, stamp = now.strftime("%Y-%m-%d"), now.strftime("%Y%m%dT%H%M%SZ")
+    files, errors = [], []
+
+    def put(path: str, raw: bytes, **meta):
+        lake.write_bytes(B, path, raw)
+        files.append({"path": path, **meta})
+
+    for t in C.FUND_TICKERS:                                   # laporan kuartalan
         try:
-            raw = fetch_fundamentals(f"{t}.JK")
-            lake.write_bytes(B, f"sector/fundamentals/date={day}/{t}_{stamp}.json", raw)
-            funds.append(parse_fundamentals(raw, t))
+            put(f"sector/fundamentals/date={day}/{t}_{stamp}.json", fetch_fundamentals(f"{t}.JK"), kind="fund", ticker=t)
         except Exception as e:  # noqa: BLE001
-            out["errors"].append(f"fund {t}: {e}")
+            errors.append(f"fund {t}: {e}")
         time.sleep(0.0 if OFFLINE else 1.0)
-    fund = pd.concat([f for f in funds if len(f)], ignore_index=True) if funds else pd.DataFrame()
+    for kind, syms in (("px", [f"{t}.JK" for t in C.UNIVERSE]), ("stream", list(C.STREAM))):   # harga harian
+        try:
+            for i, r in enumerate(fetch_spark(syms, years, "1d")):
+                put(f"sector/spark/date={day}/{'emiten' if kind == 'px' else 'stream'}_{i}_{stamp}.json", r, kind=kind)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{kind}: {e}")
+    for i, q in enumerate(C.NEWS_GROUP_QUERIES):               # berita emiten
+        try:
+            put(f"sector/news/date={day}/emiten_{i}_{stamp}.xml", fetch_rss(q), kind="news", i=i)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"berita {i}: {e}")
+    for i, g in enumerate(C.GEO_QUERIES):                      # berita geopolitik
+        try:
+            put(f"sector/news/date={day}/geo_{i}_{stamp}.xml", fetch_rss(g["q"], g.get("lang", "id")), kind="geo", i=i)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"geo {i}: {e}")
+    man = {"stamp": stamp, "day": day, "files": files, "errors": errors}
+    lake.write_json(B, MANIFEST, man)
+    lake.write_json(B, f"sector/_runs/{stamp}.json", man)
+    return {"job": "sector_bronze", "status": "failed" if not files else "ok", "stamp": stamp,
+            "bronze_files": len(files), "errors": errors}
+
+
+def stage_silver(lake: Lake) -> dict:
+    """Tahap 2: baca file Bronze run terakhir -> parse, bersihkan, gabung tanpa duplikat -> Parquet Silver."""
+    man = lake.read_json(B, MANIFEST)
+    out = {"job": "sector_silver", "status": "ok", "stamp": man["stamp"], "errors": []}
+    funds, px, st, news = [], [], [], []
+    for f in man["files"]:
+        try:
+            raw = lake.read_bytes(B, f["path"])
+            k = f["kind"]
+            if k == "fund":
+                funds.append(parse_fundamentals(raw, f["ticker"]))
+            elif k in ("px", "stream"):
+                (px if k == "px" else st).append(raw)
+            elif k == "news":
+                d = score_headlines(parse_rss(raw), 0.0, "emiten")
+                d["tickers"] = [",".join(tag_tickers(t)) for t in d.get("title", [])]
+                news.append(d)
+            elif k == "geo":
+                g = C.GEO_QUERIES[f["i"]]
+                d = score_headlines(parse_rss(raw), g["w"], g["topic"])
+                d["tickers"] = [",".join(tag_tickers(t)) for t in d.get("title", [])]
+                news.append(d)
+        except Exception as e:  # noqa: BLE001
+            out["errors"].append(f"{f['path']}: {e}")
     old_q = set(lake.read_parquet_or_empty(S, "sector/fundamentals.parquet").get("quarter", pd.Series(dtype=str)).astype(str))
+    fund = pd.concat([x for x in funds if len(x)], ignore_index=True) if funds else pd.DataFrame()
     if len(fund):
         fund = _merge(lake, "sector/fundamentals.parquet", fund, ["ticker", "quarter"])
     out["new_quarters"] = sorted(set(fund.get("quarter", pd.Series(dtype=str)).astype(str)) - old_q) if len(fund) else []
-    # 2) harga emiten + stream global (harian, 2 tahun)
-    try:
-        raws = fetch_spark([f"{t}.JK" for t in C.UNIVERSE], years, "1d")
-        for i, r in enumerate(raws):
-            lake.write_bytes(B, f"sector/spark/date={day}/emiten_{i}_{stamp}.json", r)
-        px = parse_spark(raws)
-        px["ticker"] = px["symbol"].str.replace(".JK", "", regex=False)
-        px["date"] = px["ts"].dt.tz_convert("Asia/Jakarta").dt.date.astype(str)
-        _merge(lake, "sector/prices_daily.parquet", px[["ticker", "date", "close"]], ["ticker", "date"])
-    except Exception as e:  # noqa: BLE001
-        out["errors"].append(f"harga emiten: {e}")
-    try:
-        raws = fetch_spark(list(C.STREAM), years, "1d")
-        for i, r in enumerate(raws):
-            lake.write_bytes(B, f"sector/spark/date={day}/stream_{i}_{stamp}.json", r)
-        st = parse_spark(raws)
-        st["date"] = st["ts"].dt.tz_convert("Asia/Jakarta").dt.date.astype(str)
-        _merge(lake, "sector/stream_daily.parquet", st[["symbol", "date", "close"]], ["symbol", "date"])
-    except Exception as e:  # noqa: BLE001
-        out["errors"].append(f"stream: {e}")
-    # 3) berita emiten + geopolitik
-    news = []
-    for i, q in enumerate(C.NEWS_GROUP_QUERIES):
-        try:
-            raw = fetch_rss(q)
-            lake.write_bytes(B, f"sector/news/date={day}/emiten_{i}_{stamp}.xml", raw)
-            d = score_headlines(parse_rss(raw), 0.0, "emiten")
-            d["tickers"] = [",".join(tag_tickers(t)) for t in d.get("title", [])]
-            news.append(d)
-        except Exception as e:  # noqa: BLE001
-            out["errors"].append(f"berita {i}: {e}")
-    for i, g in enumerate(C.GEO_QUERIES):
-        try:
-            raw = fetch_rss(g["q"], g.get("lang", "id"))
-            lake.write_bytes(B, f"sector/news/date={day}/geo_{i}_{stamp}.xml", raw)
-            d = score_headlines(parse_rss(raw), g["w"], g["topic"])
-            d["tickers"] = [",".join(tag_tickers(t)) for t in d.get("title", [])]
-            news.append(d)
-        except Exception as e:  # noqa: BLE001
-            out["errors"].append(f"geo {i}: {e}")
-    if news:
-        nd = pd.concat([n for n in news if len(n)], ignore_index=True)
-        if len(nd):
-            nd["published_utc"] = pd.to_datetime(nd["published_utc"], utc=True)
-            _merge(lake, "sector/news.parquet", nd, ["url"])
-    # 4) Gold
-    feat = build_features(lake)
-    out.update(rows_features=int(len(feat)), emiten=int(feat["ticker"].nunique()) if len(feat) else 0,
-               quarters=sorted(feat["quarter"].astype(str).unique().tolist()) if len(feat) else [])
-    if out["errors"] and not len(feat):
+    if px:
+        p = parse_spark(px)
+        p["ticker"] = p["symbol"].str.replace(".JK", "", regex=False)
+        p["date"] = p["ts"].dt.tz_convert("Asia/Jakarta").dt.date.astype(str)
+        out["rows_prices"] = int(len(_merge(lake, "sector/prices_daily.parquet", p[["ticker", "date", "close"]], ["ticker", "date"])))
+    if st:
+        q = parse_spark(st)
+        q["date"] = q["ts"].dt.tz_convert("Asia/Jakarta").dt.date.astype(str)
+        out["rows_stream"] = int(len(_merge(lake, "sector/stream_daily.parquet", q[["symbol", "date", "close"]], ["symbol", "date"])))
+    nd = pd.concat([n for n in news if len(n)], ignore_index=True) if news else pd.DataFrame()
+    if len(nd):
+        nd["published_utc"] = pd.to_datetime(nd["published_utc"], utc=True)
+        out["rows_news"] = int(len(_merge(lake, "sector/news.parquet", nd, ["url"])))
+    out["rows_fundamentals"] = int(len(fund))
+    if not len(fund) and not px:
         out["status"] = "failed"
+    return out
+
+
+def stage_gold(lake: Lake) -> dict:
+    """Tahap 3: Silver -> fitur kuartalan siap model (Gold)."""
+    feat = build_features(lake)
+    return {"job": "sector_gold", "status": "ok" if len(feat) else "failed", "rows_features": int(len(feat)),
+            "emiten": int(feat["ticker"].nunique()) if len(feat) else 0,
+            "quarters": sorted(feat["quarter"].astype(str).unique().tolist()) if len(feat) else []}
+
+
+def stage_score(lake: Lake) -> dict:
+    """Tahap 4 (ML harian): muat model.pkl hasil job Azure ML terakhir, prediksi kuartal berikutnya dari fitur Gold terbaru."""
+    import io
+    import joblib
+    _aml_paths()
+    import train_sector  # noqa: F401  (kelas model di dalam pickle)
+    if not lake.exists(G, "sector/ml/model.pkl"):
+        return {"job": "sector_score", "status": "skipped", "note": "model belum ada; jalankan retrain dulu"}
+    bundle = joblib.load(io.BytesIO(lake.read_bytes(G, "sector/ml/model.pkl")))
+    feat = lake.read_parquet(G, "sector/features/features.parquet")
+    feat["quarter"] = feat["quarter"].astype(str)
+    pred = train_sector.predict_latest(feat, bundle["results"])
+    now = dt.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    pred["run_id"], pred["generated_at"], pred["scored_by"] = bundle.get("run_id"), now, "pipeline_harian"
+    lake.write_parquet(G, "sector/ml/predictions.parquet", pred)
+    hp = "sector/ml/history/predictions_history.parquet"
+    lake.write_parquet(G, hp, pd.concat([lake.read_parquet_or_empty(G, hp), pred], ignore_index=True))
+    _MEM.pop("model_outputs", None)
+    return {"job": "sector_score", "status": "ok", "model_run": bundle.get("run_id"), "rows": int(len(pred)),
+            "base_quarters": sorted(pred["base_quarter"].unique().tolist()) if len(pred) else []}
+
+
+def ingest(lake: Lake, years: str = "2y") -> dict:
+    """Bronze -> Silver -> Gold dalam satu panggilan (dipakai tes & pemanggilan manual; ADF memanggil tiap tahap terpisah)."""
+    b = stage_bronze(lake, years)
+    s = stage_silver(lake)
+    g = stage_gold(lake)
+    out = {"job": "sector_ingest", "status": g["status"], "errors": b["errors"] + s["errors"],
+           "new_quarters": s["new_quarters"], **{k: g[k] for k in ("rows_features", "emiten", "quarters")}}
     return out
 
 
@@ -402,6 +459,18 @@ def submit_retrain(trigger: str = "manual") -> dict:
     created = ml.jobs.create_or_update(job)
     _MEM.pop("model_outputs", None)
     return {"job": "sector_retrain", "status": "submitted", "aml_job_name": created.name, "studio_url": created.studio_url}
+
+
+def job_status(name: str) -> dict:
+    """Status job Azure ML (dipakai aktivitas Until di ADF untuk menunggu pelatihan selesai sebelum scoring)."""
+    from azure.ai.ml import MLClient
+    from azure.identity import DefaultAzureCredential
+    ml = MLClient(DefaultAzureCredential(exclude_interactive_browser_credential=True),
+                  os.environ["AML_SUBSCRIPTION_ID"], os.environ["AML_RESOURCE_GROUP"], os.environ["AML_WORKSPACE"])
+    st = ml.jobs.get(name).status
+    done = st in ("Completed", "Failed", "Canceled", "NotResponding")
+    return {"job": "sector_job_status", "status": "failed" if st in ("Failed", "Canceled") else "ok",
+            "aml_job_name": name, "aml_status": st, "done": done}
 
 
 # =============================================================== teknikal & berita per emiten

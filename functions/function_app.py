@@ -3,7 +3,7 @@
 Endpoint (prefix /api):
   Dipanggil ADF (butuh function key):
     POST ingest_market | ingest_fx | ingest_news | bronze_to_silver | build_gold | ml_retrain
-  API publik untuk dashboard (anonim, hanya baca):
+  API dashboard (hanya baca, WAJIB token = function key lewat header x-functions-key; hanya /health yang publik):
     GET  health | predictions | backtest | retrain_log | metrics | ratios | prices
     GET  predict_live   inferensi real-time dari data terbaru (+ simulasi what-if lewat query)
     GET  evaluation     prediksi yang pernah dibuat vs nilai aktual yang sudah terbit
@@ -108,11 +108,44 @@ def sector_ingest(req: func.HttpRequest) -> func.HttpResponse:
     return _run("sector_ingest", job)
 
 
+# Tahap pipeline tunggal pl_tcba7 (ADF memanggil berurutan): Bronze -> Silver -> Gold -> Scoring
+@app.route(route="sector_bronze", methods=["POST"])
+def sector_bronze(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    rng = re.sub(r"[^0-9a-z]", "", str(_body(req).get("range", "2y")))[:4] or "2y"
+    return _run("sector_bronze", lambda: sector.stage_bronze(lake(), rng))
+
+
+@app.route(route="sector_silver", methods=["POST"])
+def sector_silver(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    return _run("sector_silver", lambda: sector.stage_silver(lake()))
+
+
+@app.route(route="sector_gold", methods=["POST"])
+def sector_gold(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    return _run("sector_gold", lambda: sector.stage_gold(lake()))
+
+
+@app.route(route="sector_score", methods=["POST"])
+def sector_score(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    return _run("sector_score", lambda: sector.stage_score(lake()))
+
+
 @app.route(route="sector_retrain", methods=["POST"])
 def sector_retrain(req: func.HttpRequest) -> func.HttpResponse:
     from tcba import sector
     trigger = re.sub(r"[^a-zA-Z0-9_]", "", str(_body(req).get("trigger", "manual")))[:40] or "manual"
     return _run("sector_retrain", lambda: sector.submit_retrain(trigger))
+
+
+@app.route(route="sector_job_status", methods=["POST"])
+def sector_job_status(req: func.HttpRequest) -> func.HttpResponse:
+    from tcba import sector
+    name = re.sub(r"[^a-zA-Z0-9_\-]", "", str(_body(req).get("name", "")))[:80]
+    return _run("sector_job_status", lambda: sector.job_status(name))
 
 
 @app.route(route="sector_snapshot", methods=["POST"])
@@ -135,7 +168,7 @@ def sector_stream_snapshot(timer: func.TimerRequest) -> None:
         logging.exception("sector_stream_snapshot gagal")
 
 
-# ----------------------------------------------------------------------------- API dashboard (publik, read-only)
+# ----------------------------------------------------------------------------- API dashboard (read-only, wajib token)
 def _api(name: str, req: func.HttpRequest) -> func.HttpResponse:
     try:
         status, payload = api.ROUTES[name](lake(), dict(req.params))
@@ -149,63 +182,63 @@ def _api(name: str, req: func.HttpRequest) -> func.HttpResponse:
 def health(req): return _api("health", req)
 
 
-@app.route(route="predictions", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="predictions", methods=["GET"])
 def predictions(req): return _api("predictions", req)
 
 
-@app.route(route="backtest", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="backtest", methods=["GET"])
 def backtest(req): return _api("backtest", req)
 
 
-@app.route(route="retrain_log", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="retrain_log", methods=["GET"])
 def retrain_log(req): return _api("retrain_log", req)
 
 
-@app.route(route="metrics", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="metrics", methods=["GET"])
 def metrics(req): return _api("metrics", req)
 
 
-@app.route(route="ratios", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="ratios", methods=["GET"])
 def ratios(req): return _api("ratios", req)
 
 
-@app.route(route="prices", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="prices", methods=["GET"])
 def prices(req): return _api("prices", req)
 
 
-@app.route(route="predict_live", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="predict_live", methods=["GET"])
 def predict_live(req): return _api("predict_live", req)
 
 
-@app.route(route="evaluation", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="evaluation", methods=["GET"])
 def evaluation(req): return _api("evaluation", req)
 
 
-@app.route(route="analysis", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="analysis", methods=["GET"])
 def analysis(req): return _api("analysis", req)
 
 
-@app.route(route="sector", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="sector", methods=["GET"])
 def sector_api(req): return _api("sector", req)
 
 
-@app.route(route="sector_detail", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="sector_detail", methods=["GET"])
 def sector_detail(req): return _api("sector_detail", req)
 
 
-@app.route(route="sector_accuracy", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="sector_accuracy", methods=["GET"])
 def sector_accuracy(req): return _api("sector_accuracy", req)
 
 
-@app.route(route="stream", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="stream", methods=["GET"])
 def stream_api(req): return _api("stream", req)
 
 
-@app.route(route="prediksi_harian", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="prediksi_harian", methods=["GET"])
 def prediksi_harian(req): return _api("prediksi_harian", req)
 
 
-@app.route(route="realtime_history", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+@app.route(route="realtime_history", methods=["GET"])
 def realtime_history(req): return _api("realtime_history", req)
 
 

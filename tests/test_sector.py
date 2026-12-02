@@ -42,3 +42,64 @@ def test_snapshot_stream(tmp_path):
     sector._MEM.clear()
     st, s = api.ROUTES["stream"](lk, {})
     assert st == 200 and len(s["irg_history"]) == 2
+
+
+def test_outlier_batas_dari_data_latih_saja():
+    """Kuartal uji tidak boleh ikut menentukan batas outlier, dan data uji tidak boleh disaring."""
+    import numpy as np
+    import pandas as pd
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aml", "src"))
+    import train_sector as T
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for qi, q in enumerate(["2025Q1", "2025Q2", "2025Q3", "2025Q4", "2026Q1"]):
+        for k in range(10):
+            v = float(rng.normal(10, 2))
+            rows.append({"ticker": f"E{k}", "quarter": q, "roe": v, "roe_next": v + float(rng.normal(0, 1))})
+    latih = pd.DataFrame(rows)
+    uji_ekstrem = pd.DataFrame([{"ticker": "E0", "quarter": "2026Q2", "roe": 500.0, "roe_next": 480.0}])
+
+    # batas dari data latih: nilai 500 jauh di luar -> akan terbuang bila disaring dengan batas latih
+    assert len(T.trim_outliers(latih, uji_ekstrem, "roe")) == 0
+    # batas latih tidak berubah oleh data uji (fungsi hanya membaca `ref`)
+    a = T.trim_outliers(latih, latih, "roe")
+    b = T.trim_outliers(latih, pd.concat([latih, uji_ekstrem]), "roe")
+    assert len(a) == len(b)
+
+    # train_ratio: baris uji ekstrem tetap dievaluasi (n uji = 11, tidak tersaring)
+    feat = pd.concat([latih, uji_ekstrem.assign(roe=40.0, roe_next=38.0)] +
+                     [latih[latih.quarter == "2026Q1"].assign(quarter="2026Q2")], ignore_index=True)
+    feat["roe_chg1"] = 0.0
+    feat["roe_gap"] = 0.0
+    res = T.train_ratio(feat, "roe")
+    assert res["test_quarter"] == "2026Q2"
+    assert res["eval"]["persistence"]["n"] == 11
+
+
+def test_pipeline_tunggal_bertahap(tmp_path):
+    """Urutan pl_tcba7: Bronze -> Silver -> Gold -> (model dari 'Azure ML') -> Scoring harian."""
+    import io
+    import joblib
+    lk = Lake(mode="local", root=str(tmp_path))
+    b = sector.stage_bronze(lk)
+    assert b["status"] == "ok" and b["bronze_files"] > 0
+    assert lk.read_json("bronze", sector.MANIFEST)["stamp"] == b["stamp"]
+    s = sector.stage_silver(lk)
+    assert s["status"] == "ok" and s["rows_fundamentals"] > 0
+    g = sector.stage_gold(lk)
+    assert g["status"] == "ok" and g["emiten"] == len(C.FUND_TICKERS)
+    # tanpa model -> scoring dilewati (bukan gagal)
+    assert sector.stage_score(lk)["status"] == "skipped"
+    # simulasikan keluaran job Azure ML (model.pkl di Gold), lalu scoring harian memakai model itu
+    sector._aml_paths()
+    import train_sector
+    feat = lk.read_parquet("gold", "sector/features/features.parquet")
+    res = train_sector.run(feat, "uji")
+    buf = io.BytesIO(); joblib.dump(res["bundle"], buf)
+    lk.write_bytes("gold", "sector/ml/model.pkl", buf.getvalue())
+    sc = sector.stage_score(lk)
+    assert sc["status"] == "ok" and sc["rows"] > 0 and sc["model_run"] == res["bundle"]["run_id"]
+    pred = lk.read_parquet("gold", "sector/ml/predictions.parquet")
+    assert set(pred["ratio"]) == set(C.RATIOS) and (pred["scored_by"] == "pipeline_harian").all()

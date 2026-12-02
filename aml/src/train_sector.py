@@ -90,18 +90,27 @@ def _direction(delta: float, thr: float, good: int) -> str:
     return "naik" if up else "turun"
 
 
+def trim_outliers(ref: pd.DataFrame, df: pd.DataFrame, r: str) -> pd.DataFrame:
+    """Buang baris `df` yang rasionya ekstrem (mis. ekuitas hampir nol) agar tidak merusak model panel.
+
+    Batas dihitung dari `ref` saja. Saat evaluasi, `ref` = data latih, sehingga kuartal uji tidak ikut
+    menentukan batas dan data uji sendiri tidak disaring (evaluasi jujur, tanpa kebocoran).
+    """
+    if len(ref) < 8:
+        return df
+    lo, hi = ref[r].quantile([0.02, 0.98])
+    span = hi - lo
+    return df[df[r].between(lo - span, hi + span)]
+
+
 def train_ratio(feat: pd.DataFrame, r: str) -> dict:
     cols = feature_cols(r, feat.columns)
     lab = feat[feat[r].notna() & feat[f"{r}_next"].notna()].copy()
     lab = lab[np.isfinite(lab[r]) & np.isfinite(lab[f"{r}_next"])]
-    # buang outlier ekstrem (mis. ekuitas hampir nol) agar tidak merusak model panel
-    if len(lab) >= 8:
-        lo, hi = lab[r].quantile([0.02, 0.98])
-        span = hi - lo
-        lab = lab[lab[r].between(lo - span, hi + span)]
     quarters = sorted(lab["quarter"].unique())
     res = {"ratio": r, "n_train_rows": int(len(lab)), "quarters": [str(q) for q in quarters], "features": cols}
     if len(lab) < 6 or len(quarters) < 2:
+        lab = trim_outliers(lab, lab, r)
         res.update(best="persistence", note="data latih terlalu sedikit -> persistence")
         thr = float(lab[f"{r}_next"].sub(lab[r]).abs().quantile(1 / 3)) if len(lab) else 0.0
         res["thr"] = thr
@@ -110,7 +119,8 @@ def train_ratio(feat: pd.DataFrame, r: str) -> dict:
         return res
     test_q = quarters[-1]
     tr, te = lab[lab["quarter"] < test_q], lab[lab["quarter"] == test_q]
-    thr = float((tr[f"{r}_next"] - tr[r]).abs().quantile(1 / 3)) if len(tr) else 0.0
+    tr = trim_outliers(tr, tr, r)          # batas dari data latih saja; data uji tidak disaring
+    thr =float((tr[f"{r}_next"] - tr[r]).abs().quantile(1 / 3)) if len(tr) else 0.0
     evals, backtest = {}, []
     for name in ("persistence", "mean_revert", "ridge_panel"):
         if name != "persistence" and len(tr) < 5:
@@ -126,7 +136,9 @@ def train_ratio(feat: pd.DataFrame, r: str) -> dict:
             backtest.append({"ratio": r, "model": name, "ticker": t, "base_quarter": str(q), "current": float(cur),
                              "actual": float(act), "predicted": float(pr), "dir_actual": dt_, "dir_pred": dp})
     best = min(evals, key=lambda k: evals[k]["mae"])
-    # refit semua kandidat dengan seluruh data berlabel (yang terbaik dipakai untuk prediksi)
+    # refit semua kandidat dengan seluruh data berlabel (yang terbaik dipakai untuk prediksi).
+    # Di sini tidak ada evaluasi lagi, jadi batas outlier boleh dihitung dari semua data berlabel.
+    lab = trim_outliers(lab, lab, r)
     models = {n: _fit(n, lab, r, cols) for n in evals}
     p_all = _pred(best, models[best], lab, r, cols)
     resid = lab[f"{r}_next"].to_numpy(float) - p_all

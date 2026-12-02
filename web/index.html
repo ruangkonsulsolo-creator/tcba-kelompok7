@@ -10,6 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
+  <script src="token.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
 <body>
@@ -33,6 +34,7 @@
     <p class="side-card-h">Status pipeline</p>
     <div class="live"><span class="dot" id="live-dot"></span><div><p class="live-t" id="live-t">Menghubungkan…</p><p class="live-s" id="live-s">–</p></div></div>
     <label class="switch" title="Perbarui otomatis tiap 60 detik"><input type="checkbox" id="auto" checked><span></span> Perbarui otomatis tiap 60 detik</label>
+    <button type="button" class="linkbtn" onclick="tcbaLogout()">Ganti token akses</button>
   </div>
 </aside>
 

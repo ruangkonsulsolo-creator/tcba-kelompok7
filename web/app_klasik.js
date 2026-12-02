@@ -45,7 +45,7 @@ const state = { h: "rt", tab: "ringkasan", histRatio: "roe_ttm", pxDays: 365, rt
 // ---------------------------------------------------------------- utilitas
 async function get(path) {
   if (cache[path]) return cache[path];
-  const p = fetch(API + path).then(async r => {
+  const p = tcbaFetch(API + path).then(async r => {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
@@ -311,7 +311,7 @@ async function loadLive() {
     if (state.h === "rt") qs.set("model", "realtime");
     document.querySelectorAll("#sim-box input[data-f]").forEach(i => { if (i.value !== "") qs.set(i.dataset.f, i.value); });
     const t0 = performance.now();
-    const r = await fetch(API + "predict_live" + (qs.toString() ? "?" + qs : ""));
+    const r = await tcbaFetch(API + "predict_live" + (qs.toString() ? "?" + qs : ""));
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     const sim = d.mode === "simulasi";
