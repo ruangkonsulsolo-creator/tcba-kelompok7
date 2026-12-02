@@ -320,6 +320,12 @@ def stage_score(lake: Lake) -> dict:
     import joblib
     _aml_paths()
     import train_sector  # noqa: F401  (kelas model di dalam pickle)
+    import __main__
+    # Job Azure ML menjalankan train_sector.py sebagai skrip, jadi kelas model (mis. MeanRevert) tersimpan
+    # di pickle sebagai __main__.MeanRevert. Daftarkan kelasnya di __main__ agar pickle bisa dimuat di Function.
+    for k, v in vars(train_sector).items():
+        if isinstance(v, type) and getattr(v, "__module__", "") == "train_sector" and not hasattr(__main__, k):
+            setattr(__main__, k, v)
     if not lake.exists(G, "sector/ml/model.pkl"):
         return {"job": "sector_score", "status": "skipped", "note": "model belum ada; jalankan retrain dulu"}
     bundle = joblib.load(io.BytesIO(lake.read_bytes(G, "sector/ml/model.pkl")))

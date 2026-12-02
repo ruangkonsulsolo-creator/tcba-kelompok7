@@ -103,3 +103,19 @@ def test_pipeline_tunggal_bertahap(tmp_path):
     assert sc["status"] == "ok" and sc["rows"] > 0 and sc["model_run"] == res["bundle"]["run_id"]
     pred = lk.read_parquet("gold", "sector/ml/predictions.parquet")
     assert set(pred["ratio"]) == set(C.RATIOS) and (pred["scored_by"] == "pipeline_harian").all()
+
+
+def test_scoring_muat_pickle_dari_skrip_aml(tmp_path):
+    """model.pkl dari job Azure ML berisi kelas __main__.MeanRevert (skrip dijalankan langsung) -> tetap bisa dimuat."""
+    import io
+    import subprocess
+    import textwrap
+    lk = Lake(mode="local", root=str(tmp_path))
+    sector.stage_bronze(lk); sector.stage_silver(lk); sector.stage_gold(lk)
+    feat = os.path.join(str(tmp_path), "gold", "sector", "features")
+    out = os.path.join(str(tmp_path), "gold", "sector", "ml")
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aml", "src", "train_sector.py")
+    subprocess.run([sys.executable, src, "--features", feat, "--out", out, "--trigger", "uji"], check=True,
+                   capture_output=True)
+    sc = sector.stage_score(lk)
+    assert sc["status"] == "ok" and sc["rows"] > 0
