@@ -142,7 +142,7 @@ adalah asumsi analis (ditampilkan di dashboard), bukan hasil latih. Riwayat bert
 **Satu pipeline ADF `pl_tcba7`** (folder `TCBA7`), setiap tahap terlihat sebagai aktivitas sendiri:
 
 ```
-1_Bronze -> 2_Silver -> 3_Gold -> 4a_SiapLatih -> 4b_PerluRetrain (If retrain) -> 4c_TungguPelatihan (Until job Azure ML selesai) -> 5_Scoring
+1_Ingest_ke_Bronze -> 2_Bronze_ke_Silver -> 3_Silver_ke_Gold -> 4a_SiapLatih -> 4b_PerluRetrain (If retrain) -> 4c_TungguPelatihan (Until job Azure ML selesai) -> 5_Scoring_Prediksi
 ```
 
 | Trigger | Jadwal | retrain |
