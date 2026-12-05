@@ -48,10 +48,12 @@ jobs:
         run: bash infra/97_pipeline_tunggal.sh
       - name: Cek API (tanpa token harus 401, health harus 200)
         run: |
-          H=$(az functionapp show -g rg-tcba7-dev -n func-tcba7-5abf1 --query defaultHostName -o tsv)
+          H=$(az functionapp show -g rg-tcba7-dev -n func-tcba7-5abf1 --query defaultHostName -o tsv || true)
+          H=${H:-func-tcba7-5abf1.azurewebsites.net}   # Flex Consumption kadang mengembalikan defaultHostName kosong
+          echo "host: $H"
           for i in 1 2 3 4 5 6; do
-            A=$(curl -s -m 60 -o /dev/null -w '%{http_code}' https://$H/api/health)
-            B=$(curl -s -m 60 -o /dev/null -w '%{http_code}' https://$H/api/sector)
+            A=$(curl -s -m 60 -o /dev/null -w '%{http_code}' https://$H/api/health || true)
+            B=$(curl -s -m 60 -o /dev/null -w '%{http_code}' https://$H/api/sector || true)
             echo "percobaan $i: health=$A, sector tanpa token=$B"
             [ "$A" = 200 ] && [ "$B" = 401 ] && exit 0
             sleep 20
