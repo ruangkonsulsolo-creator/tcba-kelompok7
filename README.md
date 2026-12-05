@@ -158,3 +158,13 @@ Pipeline & trigger versi lama dihentikan dan dipindah ke folder `arsip_v1 (nonak
 sekali lalu menyimpannya di browser; token tidak ditulis di kode web. Token dibuat per orang dan bisa dicabut:
 `make akses` (atau `TOKEN_NAMES="dosen raihan" make akses`). Skrip yang sama membatasi jumlah instance Function App
 dan, dengan `ADF_MEMBER=email`, mengundang anggota tim serta memberi peran *Data Factory Contributor*.
+
+## CI/CD
+
+- **CI** (`.github/workflows/ci.yml`): setiap push/PR menjalankan `pytest` dan pipeline lokal end-to-end.
+- **CD** (`.github/workflows/deploy.yml`): setiap merge ke `main` yang mengubah `functions/`, `aml/`, `web/`, `adf/`
+  atau `infra/` → tes → deploy Function App → unggah dashboard → pasang pipeline `pl_tcba7` + trigger → uji jalan
+  pipeline (harus Succeeded) → cek API (health 200, tanpa token 401). Bisa juga dijalankan manual (*Run workflow*).
+- Login Azure memakai **OIDC** (federated credential untuk branch `main`), dibuat sekali dengan `infra/99_cd_oidc.sh`;
+  tidak ada password/secret Azure yang disimpan di GitHub. Variabel repo: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+  `AZURE_SUBSCRIPTION_ID`.

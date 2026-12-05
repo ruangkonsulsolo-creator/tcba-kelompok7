@@ -56,7 +56,8 @@ show_acts() {
 }
 log "4/4 Uji jalan pl_tcba7 (retrain=false)"
 RUN="$(az datafactory pipeline create-run -g "$RG" --factory-name "$ADF" -n pl_tcba7 --parameters '{"retrain":false,"trigger":"uji"}' --query runId -o tsv)"
-ok "pl_tcba7 runId=$RUN status=$(wait_run "$RUN")"; show_acts "$RUN"
+ST="$(wait_run "$RUN")"; ok "pl_tcba7 runId=$RUN status=$ST"; show_acts "$RUN"
+[[ "$ST" == "Succeeded" ]] || { warn "uji jalan pl_tcba7 tidak Succeeded"; exit 1; }
 if [[ "${UJI_RETRAIN:-0}" == "1" ]]; then
   log "Uji jalan pl_tcba7 (retrain=true): ingest -> latih Azure ML -> tunggu -> scoring"
   RUN="$(az datafactory pipeline create-run -g "$RG" --factory-name "$ADF" -n pl_tcba7 --parameters '{"retrain":true,"trigger":"uji_retrain"}' --query runId -o tsv)"
