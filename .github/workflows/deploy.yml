@@ -1,0 +1,53 @@
+name: cd
+# CD: setiap merge ke main (atau manual), uji dulu lalu deploy ke Azure:
+#   Function App -> dashboard ($web) -> pipeline ADF pl_tcba7 + trigger -> uji jalan pipeline (tanpa retrain).
+# Login memakai OIDC (federated credential, infra/99_cd_oidc.sh): tidak ada password Azure di GitHub.
+on:
+  push:
+    branches: [main]
+    paths: ["functions/**", "aml/**", "web/**", "adf/**", "infra/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+concurrency: { group: deploy-azure, cancel-in-progress: false }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Konfigurasi proyek
+        run: |
+          sed -e 's/^LOCATION=.*/LOCATION="australiaeast"/' config/project.env.example > config/project.env
+          echo 'SUFFIX="5abf1"' >> config/project.env
+          az config set extension.use_dynamic_install=yes_without_prompt extension.dynamic_install_allow_preview=true -o none
+          az extension add -n datafactory --only-show-errors -y
+      - name: Pasang Azure Functions Core Tools
+        run: npm i -g azure-functions-core-tools@4 --unsafe-perm true
+      - name: Deploy Function App
+        run: bash infra/deploy_functions.sh
+      - name: Deploy dashboard
+        run: bash infra/deploy_web.sh
+      - name: Deploy pipeline ADF + uji jalan (retrain=false)
+        run: bash infra/97_pipeline_tunggal.sh
+      - name: Cek API (tanpa token harus 401, health harus 200)
+        run: |
+          H=$(az functionapp show -g rg-tcba7-dev -n func-tcba7-5abf1 --query defaultHostName -o tsv)
+          test "$(curl -s -o /dev/null -w '%{http_code}' https://$H/api/health)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' https://$H/api/sector)" = 401
