@@ -50,7 +50,7 @@ for i in 1 2 3 4 5 6; do
        -d "{\"username\":\"$U1\",\"password\":\"$P1\"}" "https://$HOST/api/login")"
   [[ "$C" == 200 ]] && break; sleep 20
 done
-TOK="$(python3 -c 'import json;print(json.load(open("/tmp/login.json")).get("token",""))' 2>/dev/null)"
+TOK="$(python3 -c 'import json;print(json.load(open("/tmp/login.json")).get("token",""))' 2>/dev/null || true)"
 echo "  login $U1 benar      : HTTP $C"
 echo "  login password salah : HTTP $(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"username\":\"$U1\",\"password\":\"salah\"}" "https://$HOST/api/login")"
 echo "  /api/sector tanpa token : HTTP $(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/api/sector")"

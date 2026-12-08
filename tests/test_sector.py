@@ -164,3 +164,17 @@ def test_login_token(monkeypatch):
     assert st == 200 and auth.verify(out["token"]) == "dosen"
     assert auth.require({"Authorization": "Bearer " + out["token"]}) == "dosen"
     assert auth.require({}) is None and auth.verify(out["token"] + "x") is None
+
+
+def test_merge_fundamentals_tidak_menghapus_nilai_lama(tmp_path):
+    """Yahoo kadang mengirim laporan tanpa revenue/EBITDA: nilai lama tidak boleh terhapus."""
+    import pandas as pd
+    from tcba import sector
+    from tcba.lake import Lake
+    lake = Lake(mode="local", root=str(tmp_path))
+    old = pd.DataFrame([{"ticker": "TLKM", "quarter": "2026Q2", "revenue": 100.0, "net_income": 10.0}])
+    sector._merge(lake, "sector/fundamentals.parquet", old, ["ticker", "quarter"], coalesce=True)
+    new = pd.DataFrame([{"ticker": "TLKM", "quarter": "2026Q2", "revenue": None, "net_income": 12.0}])
+    df = sector._merge(lake, "sector/fundamentals.parquet", new, ["ticker", "quarter"], coalesce=True)
+    assert len(df) == 1 and df.revenue.iloc[0] == 100.0 and df.net_income.iloc[0] == 12.0
+    assert sector.model_score({"ratios": {"roe": {"improvement_vs_persistence": 0.6}}}) == 0.1
