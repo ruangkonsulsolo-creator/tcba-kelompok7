@@ -1,5 +1,5 @@
 {
-  "description": "Pipeline tunggal TCBA Kelompok 7 (20 emiten telko): Ingest (Yahoo Finance, Google News) -> Bronze -> Silver -> Gold -> [retrain Azure ML bila retrain=true, tunggu selesai] -> Scoring prediksi 6 rasio.",
+  "description": "Pipeline tunggal TCBA Kelompok 7 (20 emiten telko): Ingest (Yahoo Finance, Google News) -> Bronze -> Silver -> Gold -> [retrain Azure ML bila retrain=true, tunggu selesai] -> versi model (champion/challenger) -> Scoring prediksi 6 rasio dengan versi production. Setiap tahap mencatat log ke gold/sector/logs.",
   "folder": {
     "name": "TCBA7"
   },
@@ -280,6 +280,36 @@
       }
     },
     {
+      "name": "4d_VersiModel",
+      "type": "AzureFunctionActivity",
+      "linkedServiceName": {
+        "referenceName": "ls_func",
+        "type": "LinkedServiceReference"
+      },
+      "policy": {
+        "timeout": "0.00:04:00",
+        "retry": 1,
+        "retryIntervalInSeconds": 60,
+        "secureOutput": false
+      },
+      "typeProperties": {
+        "functionName": "sector_register",
+        "method": "POST",
+        "body": {
+          "value": "{}",
+          "type": "Expression"
+        }
+      },
+      "dependsOn": [
+        {
+          "activity": "4c_TungguPelatihan",
+          "dependencyConditions": [
+            "Succeeded"
+          ]
+        }
+      ]
+    },
+    {
       "name": "5_Scoring_Prediksi",
       "type": "AzureFunctionActivity",
       "linkedServiceName": {
@@ -302,7 +332,7 @@
       },
       "dependsOn": [
         {
-          "activity": "4c_TungguPelatihan",
+          "activity": "4d_VersiModel",
           "dependencyConditions": [
             "Succeeded"
           ]

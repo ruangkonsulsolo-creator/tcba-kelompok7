@@ -218,7 +218,8 @@ def _sector(name):
 
 ROUTES = {
     "sector": _sector("overview"), "sector_detail": _sector("detail"), "stream": _sector("stream"),
-    "sector_accuracy": _sector("accuracy"),
+    "sector_accuracy": _sector("accuracy"), "sector_registry": _sector("model_registry"),
+    "sector_log": _sector("pipeline_log"),
     "health": health, "predictions": predictions, "backtest": backtest, "retrain_log": retrain_log,
     "metrics": metrics, "ratios": ratios, "prices": prices, "predict_live": predict_live,
     "evaluation": evaluation, "analysis": analysis, "realtime_history": realtime_history,

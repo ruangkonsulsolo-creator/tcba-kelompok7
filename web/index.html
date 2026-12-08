@@ -34,7 +34,7 @@
     <p class="side-card-h">Status pipeline</p>
     <div class="live"><span class="dot" id="live-dot"></span><div><p class="live-t" id="live-t">Menghubungkan…</p><p class="live-s" id="live-s">–</p></div></div>
     <label class="switch" title="Perbarui otomatis tiap 60 detik"><input type="checkbox" id="auto" checked><span></span> Perbarui otomatis tiap 60 detik</label>
-    <button type="button" class="linkbtn" onclick="tcbaLogout()">Ganti token akses</button>
+    <p class="foot" id="who" style="margin:8px 0 0"></p><button type="button" class="linkbtn" onclick="tcbaLogout()">Keluar</button>
   </div>
 </aside>
 
@@ -197,15 +197,26 @@
       <div class="chart h260"><canvas id="c-acc"></canvas></div>
     </article>
   </div>
+  <div class="grid2">
+    <article class="card">
+      <h3>Versi model (registry) <span class="tip" data-tip="Setiap retrain menghasilkan versi baru. Versi baru menjadi production hanya bila skornya (rata-rata perbaikan MAE vs persistence) sama atau lebih baik; scoring harian selalu memakai versi production.">?</span></h3>
+      <div class="tablewrap"><table class="plain" id="t-reg"></table></div>
+      <p class="foot" id="reg-note"></p>
+    </article>
+    <article class="card">
+      <h3>Log pipeline &amp; ingest <span class="tip" data-tip="Setiap tahap pl_tcba7 dan snapshot 30 menit menulis satu baris log ke gold/sector/logs.">?</span></h3>
+      <div class="tablewrap" style="max-height:320px;overflow:auto"><table class="plain" id="t-log"></table></div>
+    </article>
+  </div>
   <article class="card">
     <h3>Alur data &amp; model</h3>
     <ol class="flow">
       <li><b>Sumber</b> Yahoo Finance (laporan kuartalan, harga, 33 simbol global), Google News RSS (emiten &amp; 10 topik geopolitik)</li>
-      <li><b>Ingest</b> Azure Function <code>sector_ingest</code> (dipicu Data Factory, hari kerja 18.15 WIB) dan <code>sector_stream_snapshot</code> (tiap 30 menit di jam bursa) → ADLS Gen2 Bronze</li>
+      <li><b>Ingest</b> pipeline Data Factory <code>pl_tcba7</code> memanggil Function <code>sector_bronze</code> → <code>sector_silver</code> → <code>sector_gold</code> (Senin–Jumat 18.15 WIB), plus <code>sector_stream_snapshot</code> tiap 30 menit di jam bursa → ADLS Gen2 (Parquet)</li>
       <li><b>Silver</b> Parquet bersih: fundamental, harga harian, stream harian, berita + sentimen + skor perang</li>
       <li><b>Gold</b> fitur kuartalan: 6 rasio, perubahan, jarak ke rata-rata, return &amp; volatilitas, fitur stream global</li>
       <li><b>Training</b> Azure ML command job <code>train_sector.py</code> (cluster 0–1 node): persistence vs mean-revert vs Ridge panel</li>
-      <li><b>Evaluasi</b> uji maju-bertahap, pilih MAE terkecil per rasio, simpan model + riwayat prediksi; retrain Sabtu &amp; saat laporan baru (Data Factory)</li>
+      <li><b>Evaluasi &amp; versi</b> uji berbasis waktu, pilih MAE terkecil per rasio; tiap retrain jadi versi baru di registry (Gold + Azure ML Model Registry <code>tcba7-sektor</code>), dipromosikan ke production bila tidak lebih buruk. Retrain: Sabtu 08.00 WIB &amp; saat laporan baru</li>
       <li><b>Serving</b> Azure Function API: <code>/api/sector</code>, <code>/api/stream</code> (cache 5 menit), <code>/api/sector_detail</code></li>
       <li><b>Visualisasi</b> dashboard dinamis ini: HTML/JS di-hosting di Azure Storage, data diambil live dari API tiap 60 detik</li>
     </ol>

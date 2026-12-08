@@ -90,7 +90,7 @@ make cost      # cek biaya & resource berisiko
 - **Akurasi jujur**: tab Akurasi pada mode Real-time menampilkan model real-time dibanding model v3.
 - Offline/tes: `TCBA_REALTIME_FETCH=0` (pakai Silver saja). `make gold-now`, `make retrain-now`.
 
-## API untuk dashboard / Power BI (GET, wajib token `x-functions-key`; hanya /api/health publik)
+## API untuk dashboard / Power BI (GET, wajib login: `POST /api/login` → `Authorization: Bearer <token>`; hanya /api/health publik)
 | Endpoint | Isi |
 |---|---|
 | `/api/predictions?horizon=1\|4` | prediksi batch hasil retrain terakhir (1 = kuartal depan, 4 = tahun depan) |
@@ -142,7 +142,7 @@ adalah asumsi analis (ditampilkan di dashboard), bukan hasil latih. Riwayat bert
 **Satu pipeline ADF `pl_tcba7`** (folder `TCBA7`), setiap tahap terlihat sebagai aktivitas sendiri:
 
 ```
-1_Ingest_ke_Bronze -> 2_Bronze_ke_Silver -> 3_Silver_ke_Gold -> 4a_SiapLatih -> 4b_PerluRetrain (If retrain) -> 4c_TungguPelatihan (Until job Azure ML selesai) -> 5_Scoring_Prediksi
+1_Ingest_ke_Bronze -> 2_Bronze_ke_Silver -> 3_Silver_ke_Gold -> 4a_SiapLatih -> 4b_PerluRetrain (If retrain) -> 4c_TungguPelatihan (Until job Azure ML selesai) -> 4d_VersiModel -> 5_Scoring_Prediksi
 ```
 
 | Trigger | Jadwal | retrain |
@@ -168,3 +168,33 @@ dan, dengan `ADF_MEMBER=email`, mengundang anggota tim serta memberi peran *Data
 - Login Azure memakai **OIDC** (federated credential untuk branch `main`), dibuat sekali dengan `infra/99_cd_oidc.sh`;
   tidak ada password/secret Azure yang disimpan di GitHub. Variabel repo: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
   `AZURE_SUBSCRIPTION_ID`.
+
+## Versi model, login, dan log pipeline (finalisasi, Des 2026)
+
+**Versioning model (champion/challenger).** Setiap retrain (job Azure ML `train_sector.py`) menghasilkan:
+1. model terdaftar di **Azure ML Model Registry** `tcba7-sektor` (versi naik otomatis, lewat MLflow) beserta metrik per rasio;
+2. salinan di Gold `ml/registry/v{N}/` + `registry.json` (dicatat aktivitas ADF `4d_VersiModel` / Function `sector_register`).
+
+Versi baru **dipromosikan ke production hanya bila skornya ≥ production** (skor = rata-rata perbaikan MAE terhadap
+baseline persistence pada 6 rasio). Bila lebih buruk, versi baru tercatat sebagai *kandidat* dan production tidak
+berubah. `5_Scoring_Prediksi` selalu memakai versi **production** → yang dipakai adalah versi terbaik yang sudah
+teruji, bukan otomatis yang paling baru. Daftar versi: `GET /api/sector_registry` dan tab *Model & akurasi*.
+
+**Jadwal & pemicu (Data Factory, satu pipeline `pl_tcba7`).**
+
+| Trigger | Kapan | retrain | Isi |
+|---|---|---|---|
+| `tr_tcba7_harian` | Senin–Jumat 18.15 WIB (setelah bursa tutup 16.00) | false | ingest → Bronze → Silver → Gold → scoring dengan model production |
+| `tr_tcba7_retrain_mingguan` | Sabtu 08.00 WIB | true | sama + latih ulang di Azure ML → versi baru → promosi bila lebih baik → scoring |
+| `tr_tcba7_retrain_laporan` | saat file laporan baru masuk `bronze/manual/fundamentals/` | true | sama dengan mingguan, langsung saat laporan terbit |
+
+**Login dashboard.** `POST /api/login` (username + password) → token HMAC 12 jam. Password di-hash PBKDF2 (hash di
+Key Vault `dashboard-users`, password asli per akun di Key Vault `pwd-<username>`). Buat/ubah akun: `infra/98b_login.sh`.
+
+**Log ingest/pipeline.** Setiap tahap (`1_ingest_ke_bronze` … `5_scoring_prediksi`, `4d_versi_model`,
+`stream_snapshot_30m`) menulis satu baris ke `gold/sector/logs/pipeline_log.parquet` (waktu, tahap, status, jumlah file/
+baris). Lihat di `GET /api/sector_log` atau tab *Model & akurasi*. Jejak detail ada di Application Insights.
+
+**Penyimpanan.** Data lake ADLS Gen2 berformat **Parquet** (bukan Delta Lake). Di kontainer `silver`, yang dipakai
+`pl_tcba7` hanya folder `sector/`; `market/`, `macro/`, `news/`, `manual/`, `manual_clean/` adalah keluaran versi lama
+(`arsip_v1`) dan `delta/` adalah uji coba Delta Lake yang tidak dipakai.

@@ -337,7 +337,24 @@ function renderKomparasi() {
 }
 
 // ------------------------------------------------------------------ MODEL
+async function renderRegistry() {
+  try {
+    const [rg, lg] = await Promise.all([get("sector_registry"), get("sector_log?n=40")]);
+    const vs = (rg.versions || []).slice().reverse();
+    $("#t-reg").innerHTML = `<thead><tr><th>Versi</th><th>Status</th><th class="num">Skor</th><th>Dilatih</th><th>Pemicu</th><th>Job Azure ML</th></tr></thead><tbody>${vs.map(v =>
+      `<tr><td><b>v${v.version}</b>${v.aml_model && v.aml_model.version ? ` <span class="foot">(AML ${v.aml_model.version})</span>` : ""}</td><td>${v.status === "production" ? "<b class='up-t'>production</b>" : v.status}</td><td class="num">${v.score == null ? "–" : sgn(v.score * 100, 1) + "%"}</td><td>${(v.trained_at || "").replace("T", " ").slice(0, 16)}</td><td>${v.trigger || "–"}</td><td><code>${v.run_id || "–"}</code></td></tr>`).join("")}</tbody>`;
+    $("#reg-note").textContent = rg.production ? `Scoring memakai v${rg.production} (production). Skor = rata-rata perbaikan MAE terhadap persistence pada 6 rasio.` : "Belum ada versi terdaftar.";
+    const rows = lg.rows || [];
+    $("#t-log").innerHTML = `<thead><tr><th>Waktu (WIB)</th><th>Tahap</th><th>Status</th><th>Ringkasan</th></tr></thead><tbody>${rows.map(r => {
+      const t = new Date(r.ts_utc).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+      let d = ""; try { d = Object.entries(JSON.parse(r.detail || "{}")).slice(0, 4).map(([k, v]) => `${k}=${v}`).join(" · "); } catch (e) { d = r.detail; }
+      return `<tr><td>${t}</td><td><code>${r.stage}</code></td><td class="${r.status === "ok" ? "up-t" : ""}" style="${r.status === "ok" ? "" : "color:#b91c1c"}">${r.status}</td><td class="foot">${d}</td></tr>`;
+    }).join("")}</tbody>`;
+  } catch (e) { $("#reg-note").textContent = "Registry/log belum tersedia: " + e.message; }
+}
+
 function renderModel() {
+  renderRegistry();
   const acc = S.sector?.accuracy || [];
   $("#t-acc").innerHTML = `<thead><tr><th>Rasio</th><th>Model terpilih</th><th class="num">MAE model</th><th class="num">MAE persistence</th><th class="num">Perbaikan</th><th class="num">Ketepatan arah</th><th>Kuartal uji</th></tr></thead><tbody>${acc.map(a => {
     const imp = a.mae_persistence ? (1 - a.mae_best / a.mae_persistence) * 100 : null;
