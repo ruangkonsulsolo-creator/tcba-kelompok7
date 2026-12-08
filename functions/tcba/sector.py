@@ -208,10 +208,14 @@ def score_headlines(df: pd.DataFrame, topic_w: float = 0.0, topic: str | None = 
 
 
 # =============================================================== ingest batch (Bronze -> Silver -> Gold)
-def _merge(lake: Lake, path: str, new: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+def _merge(lake: Lake, path: str, new: pd.DataFrame, keys: list[str], coalesce: bool = False) -> pd.DataFrame:
     old = lake.read_parquet_or_empty(S, path)
     df = pd.concat([old, new], ignore_index=True) if len(old) else new
-    df = df.drop_duplicates(keys, keep="last")
+    if coalesce:
+        # nilai baru yang KOSONG tidak menimpa nilai lama (mis. Yahoo kadang tidak mengirim revenue/EBITDA)
+        df = df.groupby(keys, as_index=False, sort=False).last()
+    else:
+        df = df.drop_duplicates(keys, keep="last")
     lake.write_parquet(S, path, df)
     return df
 
@@ -276,6 +280,23 @@ def stage_bronze(lake: Lake, years: str = "2y") -> dict:
                                                  "stamp": stamp, "bronze_files": len(files), "errors": errors})
 
 
+def _fund_history(lake: Lake, errors: list) -> list:
+    """Semua file laporan kuartalan di Bronze (urut waktu) -> list DataFrame."""
+    out = []
+    try:
+        paths = sorted(p for p in lake.list_paths(B, "sector/fundamentals") if p.endswith(".json"))
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"list fundamentals: {e}")
+        return out
+    for p in paths:
+        try:
+            t = p.rsplit("/", 1)[-1].split("_", 1)[0]
+            out.append(parse_fundamentals(lake.read_bytes(B, p), t))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{p}: {e}")
+    return out
+
+
 def stage_silver(lake: Lake) -> dict:
     """Tahap 2: baca file Bronze run terakhir -> parse, bersihkan, gabung tanpa duplikat -> Parquet Silver."""
     man = lake.read_json(B, MANIFEST)
@@ -301,9 +322,12 @@ def stage_silver(lake: Lake) -> dict:
         except Exception as e:  # noqa: BLE001
             out["errors"].append(f"{f['path']}: {e}")
     old_q = set(lake.read_parquet_or_empty(S, "sector/fundamentals.parquet").get("quarter", pd.Series(dtype=str)).astype(str))
+    # Silver fundamentals dibangun ulang dari SELURUH riwayat Bronze (file kecil), lalu digabung per kolom:
+    # nilai terbaru yang terisi menang, nilai kosong tidak menghapus nilai lama.
+    funds = _fund_history(lake, out["errors"]) + funds
     fund = pd.concat([x for x in funds if len(x)], ignore_index=True) if funds else pd.DataFrame()
     if len(fund):
-        fund = _merge(lake, "sector/fundamentals.parquet", fund, ["ticker", "quarter"])
+        fund = _merge(lake, "sector/fundamentals.parquet", fund, ["ticker", "quarter"], coalesce=True)
     out["new_quarters"] = sorted(set(fund.get("quarter", pd.Series(dtype=str)).astype(str)) - old_q) if len(fund) else []
     if px:
         p = parse_spark(px)
@@ -340,10 +364,13 @@ def _registry(lake: Lake) -> dict:
 
 
 def model_score(metrics: dict) -> float | None:
-    """Skor satu angka untuk membandingkan versi: rata-rata perbaikan MAE terhadap baseline persistence (6 rasio)."""
-    v = [m.get("improvement_vs_persistence") for m in (metrics.get("ratios") or {}).values()]
-    v = [float(x) for x in v if x is not None]
-    return round(sum(v) / len(v), 4) if v else None
+    """Skor satu angka untuk membandingkan versi: rata-rata perbaikan MAE terhadap baseline persistence atas
+    SEMUA 6 rasio. Rasio yang tidak bisa dilatih/dievaluasi dihitung 0, supaya versi yang kehilangan rasio
+    tidak terlihat lebih baik daripada versi lengkap."""
+    r = metrics.get("ratios") or {}
+    v = [r.get(k, {}).get("improvement_vs_persistence") for k in C.RATIOS]
+    v = [float(x) if x is not None else 0.0 for x in v]
+    return round(sum(v) / len(v), 4) if any(k in r for k in C.RATIOS) else None
 
 
 def register_model(lake: Lake) -> dict:
@@ -365,6 +392,12 @@ def register_model(lake: Lake) -> dict:
         out = {"job": "sector_register", "status": "ok", "note": "versi sudah terdaftar", "version": v["version"],
                "production": reg["production"], "model_run": run_id}
         return log_step(lake, "4d_versi_model", out)
+    # skor versi lama dihitung ulang dengan aturan yang sama (6 rasio), agar perbandingan adil
+    for v in reg["versions"]:
+        try:
+            v["score"] = model_score(lake.read_json(G, f"{REG}/v{v['version']}/metrics.json"))
+        except Exception:  # noqa: BLE001
+            pass
     n = max([v["version"] for v in reg["versions"]] or [0]) + 1
     lake.write_bytes(G, f"{REG}/v{n}/model.pkl", lake.read_bytes(G, "sector/ml/model.pkl"))
     lake.write_json(G, f"{REG}/v{n}/metrics.json", m)
