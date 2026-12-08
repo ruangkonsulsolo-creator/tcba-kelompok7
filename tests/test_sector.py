@@ -1,4 +1,5 @@
 """Uji modul sektor (20 emiten, 6 rasio, stream) memakai fixture offline — tanpa internet."""
+import json
 import os
 import sys
 
@@ -99,6 +100,7 @@ def test_pipeline_tunggal_bertahap(tmp_path):
     res = train_sector.run(feat, "uji")
     buf = io.BytesIO(); joblib.dump(res["bundle"], buf)
     lk.write_bytes("gold", "sector/ml/model.pkl", buf.getvalue())
+    lk.write_json("gold", "sector/ml/metrics.json", res["metrics"])
     sc = sector.stage_score(lk)
     assert sc["status"] == "ok" and sc["rows"] > 0 and sc["model_run"] == res["bundle"]["run_id"]
     pred = lk.read_parquet("gold", "sector/ml/predictions.parquet")
@@ -129,3 +131,36 @@ def test_job_status_dari_metrics(tmp_path, monkeypatch):
     assert sector.job_status("job_a")["done"] is False
     lk.write_json("gold", "sector/ml/metrics.json", {"run_id": "job_a", "trained_at": "x"})
     assert sector.job_status("job_a")["done"] is True
+
+
+def test_versi_model_champion_challenger(tmp_path):
+    """Versi baru jadi production hanya bila skornya >= production; log pipeline tercatat."""
+    lk = Lake(mode="local", root=str(tmp_path))
+    lk.write_bytes("gold", "sector/ml/model.pkl", b"x")
+    mk = lambda run, imp: {"run_id": run, "trained_at": "t", "ratios": {"roe": {"best": "ridge", "improvement_vs_persistence": imp}}}  # noqa: E731
+    lk.write_json("gold", "sector/ml/metrics.json", mk("job_a", 0.20))
+    r1 = sector.register_model(lk)
+    assert r1["version"] == 1 and r1["promoted"] and r1["production"] == 1
+    assert sector.register_model(lk)["note"] == "versi sudah terdaftar"          # idempoten (run harian)
+    lk.write_json("gold", "sector/ml/metrics.json", mk("job_b", 0.10))           # lebih buruk
+    r2 = sector.register_model(lk)
+    assert r2["version"] == 2 and not r2["promoted"] and r2["production"] == 1
+    lk.write_json("gold", "sector/ml/metrics.json", mk("job_c", 0.30))           # lebih baik
+    r3 = sector.register_model(lk)
+    assert r3["version"] == 3 and r3["promoted"] and r3["production"] == 3
+    reg = sector.model_registry(lk)[1]
+    assert [v["status"] for v in reg["versions"]] == ["arsip", "kandidat (tidak lebih baik)", "production"]
+    log = sector.pipeline_log(lk)[1]["rows"]
+    assert len(log) >= 3 and log[0]["stage"] == "4d_versi_model"
+
+
+def test_login_token(monkeypatch):
+    from tcba import auth
+    monkeypatch.setenv("AUTH_SECRET", "rahasia-uji-0123456789")
+    monkeypatch.setenv("DASHBOARD_USERS", json.dumps({"dosen": {"salt": "s1", "hash": auth.hash_password("benar", "s1")}}))
+    monkeypatch.setattr(auth.time, "sleep", lambda s: None)
+    assert auth.login("dosen", "salah")[0] == 401
+    st, out = auth.login("Dosen", "benar")
+    assert st == 200 and auth.verify(out["token"]) == "dosen"
+    assert auth.require({"Authorization": "Bearer " + out["token"]}) == "dosen"
+    assert auth.require({}) is None and auth.verify(out["token"] + "x") is None

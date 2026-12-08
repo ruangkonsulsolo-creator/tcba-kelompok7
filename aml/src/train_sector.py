@@ -220,6 +220,53 @@ def write_outputs(res: dict, out: str) -> None:
     pd.concat([hist, res["pred"]], ignore_index=True).to_parquet(hp, index=False)
 
 
+class SektorModel:
+    """Pembungkus MLflow pyfunc: memuat bundle model sektor (6 rasio) dan memprediksi kuartal berikutnya."""
+
+    def load_context(self, context):
+        self.bundle = joblib.load(context.artifacts["bundle"])
+
+    def predict(self, context, model_input):
+        return predict_latest(model_input, self.bundle["results"])
+
+
+def register_aml(res: dict, trigger: str) -> dict | None:
+    """Catat metrik ke MLflow dan daftarkan model ke Azure ML Model Registry ('tcba7-sektor', versi otomatis naik).
+
+    Best-effort: bila MLflow tidak tersedia (mis. dijalankan lokal), dilewati tanpa menggagalkan job.
+    """
+    try:
+        import tempfile
+
+        import mlflow
+        import mlflow.pyfunc
+        if not os.getenv("MLFLOW_TRACKING_URI"):
+            return None
+
+        class _Py(mlflow.pyfunc.PythonModel, SektorModel):
+            pass
+
+        for r, m in res["metrics"]["ratios"].items():
+            ev = (m.get("eval") or {}).get(m.get("best"), {})
+            if ev.get("mae") is not None:
+                mlflow.log_metric(f"mae_{r}", float(ev["mae"]))
+            if m.get("improvement_vs_persistence") is not None:
+                mlflow.log_metric(f"perbaikan_{r}", float(m["improvement_vs_persistence"]))
+        mlflow.log_params({"trigger": trigger, "n_emiten": res["metrics"]["n_emiten"],
+                           "kuartal": ",".join(res["metrics"]["quarters"][-3:])})
+        d = tempfile.mkdtemp()
+        bp = os.path.join(d, "model.pkl")
+        joblib.dump(res["bundle"], bp)
+        info = mlflow.pyfunc.log_model("model_sektor", python_model=_Py(), artifacts={"bundle": bp},
+                                       registered_model_name="tcba7-sektor")
+        ver = getattr(info, "registered_model_version", None)
+        print("[aml registry] tcba7-sektor versi", ver)
+        return {"name": "tcba7-sektor", "version": str(ver) if ver is not None else None}
+    except Exception as e:  # noqa: BLE001
+        print("[aml registry] dilewati:", e)
+        return None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", required=True)
@@ -227,6 +274,7 @@ def main() -> None:
     ap.add_argument("--trigger", default="manual")
     a = ap.parse_args()
     res = run(load_features(a.features), a.trigger)
+    res["metrics"]["aml_model"] = register_aml(res, a.trigger)
     write_outputs(res, a.out)
     for r, m in res["metrics"]["ratios"].items():
         print(r, m.get("best"), json.dumps(m.get("eval"), default=str))

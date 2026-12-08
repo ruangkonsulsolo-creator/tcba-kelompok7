@@ -216,6 +216,24 @@ def _merge(lake: Lake, path: str, new: pd.DataFrame, keys: list[str]) -> pd.Data
     return df
 
 
+LOG_PATH = "sector/logs/pipeline_log.parquet"   # log ingest & pipeline (Gold), dibaca dashboard
+
+
+def log_step(lake: Lake, stage: str, out: dict) -> dict:
+    """Catat satu baris log tiap tahap pipeline: waktu, tahap, status, ringkasan angka (audit trail ingest)."""
+    try:
+        keep = {k: v for k, v in out.items() if k not in ("job", "status", "errors") and not isinstance(v, (list, dict))}
+        row = pd.DataFrame([{"ts_utc": pd.Timestamp.utcnow(), "stage": stage, "status": out.get("status", "ok"),
+                             "detail": json.dumps(keep, default=str)[:600],
+                             "errors": len(out.get("errors", []) or []),
+                             "run": str(out.get("stamp") or out.get("model_run") or out.get("aml_job_name") or "")}])
+        old = lake.read_parquet_or_empty(G, LOG_PATH)
+        lake.write_parquet(G, LOG_PATH, pd.concat([old, row], ignore_index=True).tail(3000))
+    except Exception:  # noqa: BLE001  (log tidak boleh menggagalkan pipeline)
+        pass
+    return out
+
+
 MANIFEST = "sector/_runs/latest.json"   # daftar file Bronze dari run terakhir (dibaca tahap Silver)
 
 
@@ -254,8 +272,8 @@ def stage_bronze(lake: Lake, years: str = "2y") -> dict:
     man = {"stamp": stamp, "day": day, "files": files, "errors": errors}
     lake.write_json(B, MANIFEST, man)
     lake.write_json(B, f"sector/_runs/{stamp}.json", man)
-    return {"job": "sector_bronze", "status": "failed" if not files else "ok", "stamp": stamp,
-            "bronze_files": len(files), "errors": errors}
+    return log_step(lake, "1_ingest_ke_bronze", {"job": "sector_bronze", "status": "failed" if not files else "ok",
+                                                 "stamp": stamp, "bronze_files": len(files), "errors": errors})
 
 
 def stage_silver(lake: Lake) -> dict:
@@ -303,15 +321,71 @@ def stage_silver(lake: Lake) -> dict:
     out["rows_fundamentals"] = int(len(fund))
     if not len(fund) and not px:
         out["status"] = "failed"
-    return out
+    return log_step(lake, "2_bronze_ke_silver", out)
 
 
 def stage_gold(lake: Lake) -> dict:
     """Tahap 3: Silver -> fitur kuartalan siap model (Gold)."""
     feat = build_features(lake)
-    return {"job": "sector_gold", "status": "ok" if len(feat) else "failed", "rows_features": int(len(feat)),
+    return log_step(lake, "3_silver_ke_gold", {"job": "sector_gold", "status": "ok" if len(feat) else "failed", "rows_features": int(len(feat)),
             "emiten": int(feat["ticker"].nunique()) if len(feat) else 0,
-            "quarters": sorted(feat["quarter"].astype(str).unique().tolist()) if len(feat) else []}
+            "quarters": sorted(feat["quarter"].astype(str).unique().tolist()) if len(feat) else []})
+
+
+REG = "sector/ml/registry"
+
+
+def _registry(lake: Lake) -> dict:
+    return lake.read_json(G, f"{REG}/registry.json") if lake.exists(G, f"{REG}/registry.json") else {"production": None, "versions": []}
+
+
+def model_score(metrics: dict) -> float | None:
+    """Skor satu angka untuk membandingkan versi: rata-rata perbaikan MAE terhadap baseline persistence (6 rasio)."""
+    v = [m.get("improvement_vs_persistence") for m in (metrics.get("ratios") or {}).values()]
+    v = [float(x) for x in v if x is not None]
+    return round(sum(v) / len(v), 4) if v else None
+
+
+def register_model(lake: Lake) -> dict:
+    """Versioning model (champion/challenger).
+
+    Setiap hasil job Azure ML (ml/model.pkl + metrics.json) diberi nomor versi berurutan dan disalin ke
+    ml/registry/v{N}/. Versi baru DIPROMOSIKAN menjadi 'production' hanya bila skornya >= skor production saat ini;
+    bila lebih buruk, production tetap versi lama (versi baru tetap tercatat sebagai kandidat). Scoring selalu memakai
+    versi production, jadi yang dipakai adalah versi TERBAIK yang sudah teruji, bukan sekadar yang paling baru.
+    """
+    if not lake.exists(G, "sector/ml/metrics.json") or not lake.exists(G, "sector/ml/model.pkl"):
+        return {"job": "sector_register", "status": "skipped", "note": "belum ada model hasil Azure ML"}
+    reg = _registry(lake)
+    m = lake.read_json(G, "sector/ml/metrics.json")
+    run_id = m.get("run_id")
+    known = {v["run_id"]: v for v in reg["versions"]}
+    if run_id in known:
+        v = known[run_id]
+        out = {"job": "sector_register", "status": "ok", "note": "versi sudah terdaftar", "version": v["version"],
+               "production": reg["production"], "model_run": run_id}
+        return log_step(lake, "4d_versi_model", out)
+    n = max([v["version"] for v in reg["versions"]] or [0]) + 1
+    lake.write_bytes(G, f"{REG}/v{n}/model.pkl", lake.read_bytes(G, "sector/ml/model.pkl"))
+    lake.write_json(G, f"{REG}/v{n}/metrics.json", m)
+    sc = model_score(m)
+    prod = next((v for v in reg["versions"] if v["version"] == reg["production"]), None)
+    promote = prod is None or (sc is not None and (prod.get("score") is None or sc >= prod["score"]))
+    entry = {"version": n, "run_id": run_id, "trained_at": m.get("trained_at"), "trigger": m.get("trigger"),
+             "score": sc, "quarters": m.get("quarters"), "n_emiten": m.get("n_emiten"),
+             "aml_model": m.get("aml_model"), "registered_at": pd.Timestamp.utcnow().isoformat(),
+             "best_per_ratio": {r: x.get("best") for r, x in (m.get("ratios") or {}).items()},
+             "status": "production" if promote else "kandidat (tidak lebih baik)"}
+    if promote and prod is not None:
+        prod["status"] = "arsip"
+    reg["versions"].append(entry)
+    if promote:
+        reg["production"] = n
+    reg["updated_at"] = entry["registered_at"]
+    lake.write_json(G, f"{REG}/registry.json", reg)
+    _MEM.pop("model_outputs", None)
+    return log_step(lake, "4d_versi_model", {"job": "sector_register", "status": "ok", "version": n, "score": sc,
+                                             "promoted": promote, "production": reg["production"], "model_run": run_id})
 
 
 def stage_score(lake: Lake) -> dict:
@@ -326,20 +400,27 @@ def stage_score(lake: Lake) -> dict:
     for k, v in vars(train_sector).items():
         if isinstance(v, type) and getattr(v, "__module__", "") == "train_sector" and not hasattr(__main__, k):
             setattr(__main__, k, v)
-    if not lake.exists(G, "sector/ml/model.pkl"):
+    reg = _registry(lake)
+    if reg["production"] is None:
+        register_model(lake)          # bootstrap: daftarkan model yang sudah ada sebagai v1
+        reg = _registry(lake)
+    if reg["production"] is None:
         return {"job": "sector_score", "status": "skipped", "note": "model belum ada; jalankan retrain dulu"}
-    bundle = joblib.load(io.BytesIO(lake.read_bytes(G, "sector/ml/model.pkl")))
+    ver = reg["production"]
+    bundle = joblib.load(io.BytesIO(lake.read_bytes(G, f"{REG}/v{ver}/model.pkl")))
     feat = lake.read_parquet(G, "sector/features/features.parquet")
     feat["quarter"] = feat["quarter"].astype(str)
     pred = train_sector.predict_latest(feat, bundle["results"])
     now = dt.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
     pred["run_id"], pred["generated_at"], pred["scored_by"] = bundle.get("run_id"), now, "pipeline_harian"
+    pred["model_version"] = f"v{ver}"
     lake.write_parquet(G, "sector/ml/predictions.parquet", pred)
     hp = "sector/ml/history/predictions_history.parquet"
     lake.write_parquet(G, hp, pd.concat([lake.read_parquet_or_empty(G, hp), pred], ignore_index=True))
     _MEM.pop("model_outputs", None)
-    return {"job": "sector_score", "status": "ok", "model_run": bundle.get("run_id"), "rows": int(len(pred)),
-            "base_quarters": sorted(pred["base_quarter"].unique().tolist()) if len(pred) else []}
+    return log_step(lake, "5_scoring_prediksi", {"job": "sector_score", "status": "ok", "model_version": f"v{ver}",
+                                                  "model_run": bundle.get("run_id"), "rows": int(len(pred)),
+                                                  "base_quarters": sorted(pred["base_quarter"].unique().tolist()) if len(pred) else []})
 
 
 def ingest(lake: Lake, years: str = "2y") -> dict:
@@ -432,8 +513,12 @@ def model_outputs(lake: Lake) -> dict:
     """Prediksi & metrik dari job Azure ML terakhir. Bila belum ada, dilatih cepat di Function (ditandai)."""
     def load():
         if lake.exists(G, "sector/ml/predictions.parquet"):
+            reg = _registry(lake)
+            mp = f"{REG}/v{reg['production']}/metrics.json" if reg["production"] else "sector/ml/metrics.json"
+            met = dict(lake.read_json(G, mp))
+            met["model_version"] = f"v{reg['production']}" if reg["production"] else met.get("model_version")
             return {"pred": lake.read_parquet(G, "sector/ml/predictions.parquet"),
-                    "metrics": lake.read_json(G, "sector/ml/metrics.json"),
+                    "metrics": met,
                     "backtest": lake.read_parquet_or_empty(G, "sector/ml/backtest.parquet"), "source": "azure_ml"}
         feat = lake.read_parquet_or_empty(G, "sector/features/features.parquet")
         if feat.empty:
@@ -663,8 +748,9 @@ def snapshot_stream(lake: Lake, now: dt.datetime | None = None) -> dict:
     lake.write_parquet(G, "sector/irg_history.parquet", hist)
     _MEM["stream_quotes"] = (time.time(), quotes)
     _MEM["geo_news"] = (time.time(), geo)
-    return {"snapshot_utc": now.isoformat() + "Z", "symbols": int(len(quotes)), "bronze_files": len(raws),
-            "silver_rows_today": int(len(allq)), "irg": gri["value"], "irg_points": int(len(hist))}
+    return log_step(lake, "stream_snapshot_30m", {"snapshot_utc": now.isoformat() + "Z", "symbols": int(len(quotes)),
+                                                   "bronze_files": len(raws), "silver_rows_today": int(len(allq)),
+                                                   "irg": gri["value"], "irg_points": int(len(hist))})
 
 
 def irg_history(lake: Lake, n: int = 200) -> list[dict]:
@@ -805,6 +891,16 @@ def detail(lake: Lake, q: dict | None = None):
                  "prices": _rec(px[["date", "close", "ma50", "ma200"]]) if len(px) else [],
                  "news": _rec(news[[c for c in ("title", "url", "source", "published_utc", "sent", "war") if c in news]]) if len(news) else [],
                  "predictions": _rec(pred) if len(pred) else []}
+
+
+def model_registry(lake: Lake, q: dict | None = None):
+    return 200, _registry(lake)
+
+
+def pipeline_log(lake: Lake, q: dict | None = None):
+    df = lake.read_parquet_or_empty(G, LOG_PATH)
+    n = min(int((q or {}).get("n", 60)), 500)
+    return 200, {"rows": _rec(df.sort_values("ts_utc", ascending=False).head(n)) if len(df) else []}
 
 
 def accuracy(lake: Lake, q: dict | None = None):
